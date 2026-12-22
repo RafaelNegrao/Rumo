@@ -1,8 +1,24 @@
+![Capa do Rumo](./docs/showcase/00-capa-rumo.jpg)
+
 # Rumo
 
 Aplicativo desktop para planejamento e otimização de rotas de entrega.
 
 Organize motoristas, lojas, capacidades de carga e janelas de recebimento em uma matriz visual com cálculo de trajeto, estimativa de diesel, mapa interativo e otimização assistida por IA.
+
+## Showcase
+
+| Matriz de Rotas | Otimização N×N & IA |
+| :---: | :---: |
+| ![Matriz de Rotas](./docs/showcase/01-matriz-rotas.jpg) | ![Otimização N×N & IA](./docs/showcase/02-otimizacao-ia-matriz-nxn.jpg) |
+
+| Mapa Interativo | Pedidos do Dia & Frota IA |
+| :---: | :---: |
+| ![Mapa Interativo](./docs/showcase/03-mapa-interativo.jpg) | ![Pedidos do Dia & Frota IA](./docs/showcase/04-pedidos-do-dia.jpg) |
+
+| Calendário de Itinerários | Cadastros & SQLite Local |
+| :---: | :---: |
+| ![Calendário de Itinerários](./docs/showcase/05-calendario-itinerarios.jpg) | ![Cadastros & SQLite Local](./docs/showcase/06-cadastros-sqlite.jpg) |
 
 ## Recursos
 
@@ -14,6 +30,7 @@ Organize motoristas, lojas, capacidades de carga e janelas de recebimento em uma
 ## Stack
 
 - **Desktop**: Tauri v2 (Rust)
+- **Banco local**: SQLite (AppData)
 - **Frontend**: TypeScript + Vite
 - **Mapas e rotas**: MapLibre GL + OSRM + Nominatim / ViaCEP
 - **IA**: Google Gemini API
