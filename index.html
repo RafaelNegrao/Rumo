@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="pt-BR">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="icon" type="image/png" href="/app-icon.png" />
+  <title>Rumo</title>
+</head>
+
+<body>
+  <div id="app" class="app-frame">
+    <header id="titlebar" class="titlebar"></header>
+
+    <div class="app-shell">
+      <nav id="nav-rail" class="nav-rail" aria-label="Navegação principal"></nav>
+
+      <main class="workspace">
+        <section id="routes-section" class="workspace-view"></section>
+        <section id="itineraries-section" class="workspace-view"></section>
+        <section id="stores-section" class="workspace-view"></section>
+        <section id="drivers-section" class="workspace-view"></section>
+        <section id="settings-section" class="workspace-view"></section>
+      </main>
+
+      <div id="map-resizer" class="panel-resizer is-hidden" title="Arraste para redimensionar o mapa"></div>
+
+      <aside id="map-panel" class="map-panel" aria-label="Mapa da rota">
+        <header class="map-panel-header">
+          <div class="map-panel-title">
+            <h3 id="map-driver-title">Rota selecionada</h3>
+            <span id="map-driver-subtitle">Dados gerais da rota</span>
+          </div>
+          <div class="map-panel-actions">
+            <button type="button" id="map-optimize-btn" class="btn-primary-sm">
+              Otimizar Rota
+            </button>
+            <button type="button" id="map-close-btn" class="map-close-btn" title="Fechar mapa">
+              &times;
+            </button>
+          </div>
+        </header>
+
+        <div id="map-feedback-slot" class="map-feedback-slot"></div>
+
+        <div class="map-viewport">
+          <div id="map" class="map-canvas"></div>
+          <div id="map-layers-control" class="map-layers-control"></div>
+          <div id="map-summary-slot" class="map-summary-overlay"></div>
+        </div>
+        <div id="map-store-details-slot" class="map-store-details is-hidden"></div>
+      </aside>
+    </div>
+  </div>
+
+  <script type="module" src="/src/main.ts"></script>
+</body>
+
+</html>

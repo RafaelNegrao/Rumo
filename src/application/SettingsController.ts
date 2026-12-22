@@ -1,0 +1,197 @@
+import { AppEvents } from '../core/events/AppEvents';
+import { EventBus } from '../core/events/EventBus';
+import { IGeocoder } from '../domain/interfaces/IGeocoder';
+import { IRepository } from '../domain/interfaces/IRepository';
+import { AppSettings } from '../domain/models/AppSettings';
+import { Coordinate } from '../domain/models/Coordinate';
+import { OriginLocation } from '../domain/models/OriginLocation';
+import { Waypoint } from '../domain/models/Waypoint';
+
+interface HqPreviewSnapshot {
+  cacheKey: string;
+  label: string;
+  fullAddress: string;
+  coordinate: Coordinate;
+}
+
+export class SettingsController {
+  private settings: AppSettings;
+  private lastPreview: HqPreviewSnapshot | null = null;
+  private isSettingsTabActive = false;
+  private previewRequestId = 0;
+
+  constructor(
+    private readonly eventBus: EventBus<AppEvents>,
+    private readonly repository: IRepository<AppSettings>,
+    private readonly geocoder: IGeocoder
+  ) {
+    const stored = this.repository.getAll();
+    this.settings = stored[0] ?? AppSettings.createDefault();
+    this.registerEventListeners();
+  }
+
+  public initialize(): void {
+    this.eventBus.emit('settings:changed', { settings: this.settings });
+  }
+
+  private registerEventListeners(): void {
+    this.eventBus.on(
+      'settings:hq-preview-requested',
+      ({ name, address, streetNumber }) => {
+        void this.previewHeadquarters(name, address, streetNumber);
+      }
+    );
+
+    this.eventBus.on(
+      'settings:hq-save-requested',
+      ({ name, address, streetNumber }) => {
+        void this.saveHeadquarters(name, address, streetNumber);
+      }
+    );
+
+    this.eventBus.on('settings:hq-clear-requested', () => {
+      this.settings = this.settings.withHeadquarters(null);
+      this.repository.saveAll([this.settings]);
+      this.lastPreview = null;
+      this.eventBus.emit('settings:changed', { settings: this.settings });
+    });
+
+    this.eventBus.on(
+      'settings:fuel-save-requested',
+      ({ dieselPricePerLiter, truckKmPerLiter, unloadingMinutesPerStore }) => {
+        this.settings = this.settings.withOperationConfig(
+          dieselPricePerLiter,
+          truckKmPerLiter,
+          unloadingMinutesPerStore
+        );
+        this.repository.saveAll([this.settings]);
+        this.eventBus.emit('settings:changed', { settings: this.settings });
+      }
+    );
+
+    this.eventBus.on('nav:tab-changed', ({ tab }) => {
+      this.isSettingsTabActive = tab === 'settings';
+      if (!this.isSettingsTabActive) {
+        this.lastPreview = null;
+      }
+    });
+
+    this.eventBus.on('map:clicked', ({ coordinate }) => {
+      if (!this.isSettingsTabActive || !this.lastPreview) return;
+      this.lastPreview = { ...this.lastPreview, coordinate };
+      this.eventBus.emit('waypoints:changed', {
+        waypoints: [new Waypoint('hq-preview', this.lastPreview.label, coordinate)],
+      });
+    });
+  }
+
+  private async saveHeadquarters(
+    name: string,
+    address: string,
+    streetNumber: string
+  ): Promise<void> {
+    if (!address.trim()) return;
+    const label = name.trim() || 'Matriz';
+    const key = this.buildCacheKey(address, streetNumber);
+
+    if (this.lastPreview?.cacheKey === key) {
+      this.persistHeadquarters(
+        OriginLocation.create(
+          label,
+          this.lastPreview.fullAddress,
+          this.lastPreview.coordinate
+        )
+      );
+      return;
+    }
+
+    try {
+      const resolved = await this.geocoder.search(address, streetNumber);
+      if (resolved) {
+        this.persistHeadquarters(
+          OriginLocation.create(label, resolved.fullAddress, resolved.coordinate)
+        );
+        return;
+      }
+    } catch {
+      // Fallback to raw address below
+    }
+
+    const fallbackAddress = [address.trim(), streetNumber.trim()]
+      .filter(Boolean)
+      .join(', ');
+    this.persistHeadquarters(OriginLocation.create(label, fallbackAddress, null));
+  }
+
+  private persistHeadquarters(origin: OriginLocation): void {
+    this.settings = this.settings.withHeadquarters(origin);
+    this.repository.saveAll([this.settings]);
+    this.lastPreview = null;
+    this.eventBus.emit('settings:changed', { settings: this.settings });
+  }
+
+  private async previewHeadquarters(
+    name: string,
+    address: string,
+    streetNumber: string
+  ): Promise<void> {
+    const trimmed = address.trim();
+    if (trimmed.length < 4) return;
+
+    const currentRequest = ++this.previewRequestId;
+    const title = name.trim() || 'Matriz';
+
+    this.eventBus.emit('map:visibility-changed', {
+      isOpen: true,
+      title,
+      subtitle: trimmed,
+      showOptimizeAction: false,
+    });
+    this.eventBus.emit('route:cleared', undefined);
+    this.eventBus.emit('route:calculating', { message: 'Localizando Matriz...' });
+
+    try {
+      const result = await this.geocoder.search(trimmed, streetNumber);
+      if (currentRequest !== this.previewRequestId) return;
+
+      if (!result) {
+        this.eventBus.emit('waypoints:changed', { waypoints: [] });
+        this.eventBus.emit('app:error', {
+          message: `Endereço não encontrado: "${trimmed}"`,
+        });
+        return;
+      }
+
+      this.lastPreview = {
+        cacheKey: this.buildCacheKey(trimmed, streetNumber),
+        label: title,
+        fullAddress: result.fullAddress,
+        coordinate: result.coordinate,
+      };
+
+      this.eventBus.emit('settings:hq-resolved', {
+        fullAddress: result.fullAddress,
+      });
+
+      this.eventBus.emit('map:visibility-changed', {
+        isOpen: true,
+        title,
+        subtitle: result.fullAddress,
+        showOptimizeAction: false,
+      });
+      this.eventBus.emit('route:cleared', undefined);
+      this.eventBus.emit('waypoints:changed', {
+        waypoints: [new Waypoint('hq-preview', title, result.coordinate)],
+      });
+    } catch {
+      if (currentRequest !== this.previewRequestId) return;
+      this.eventBus.emit('app:error', {
+        message: 'Erro ao localizar a Matriz. Verifique sua conexão.',
+      });
+    }
+  }
+
+  private buildCacheKey(address: string, streetNumber: string): string {
+    return `${address.trim().toLowerCase()}|${streetNumber.trim().toLowerCase()}`;
+  }
+}

@@ -1,0 +1,501 @@
+import maplibregl, { GeoJSONSource, LngLatBounds, Marker } from 'maplibre-gl';
+import { AppEvents, MapLayerOptions } from '../core/events/AppEvents';
+import { EventBus } from '../core/events/EventBus';
+import { Coordinate } from '../domain/models/Coordinate';
+import { RoutePlan } from '../domain/models/RoutePlan';
+import { Waypoint } from '../domain/models/Waypoint';
+
+const DEFAULT_CENTER: [number, number] = [-46.6333, -23.5505];
+const DEFAULT_ZOOM = 11;
+const SINGLE_PIN_ZOOM = 16;
+const ROUTE_SOURCE_ID = 'truck-route-source';
+const ROUTE_CASING_LAYER_ID = 'truck-route-casing';
+const ROUTE_LINE_LAYER_ID = 'truck-route-line';
+const ROUTE_FLOW_LAYER_ID = 'truck-route-flow';
+const ROUTE_ARROWS_LAYER_ID = 'truck-route-arrows';
+const ROUTE_ARROW_IMAGE_ID = 'route-flow-arrow';
+const TRAFFIC_LIGHTS_SOURCE_ID = 'truck-traffic-lights-source';
+const TRAFFIC_LIGHTS_LAYER_ID = 'truck-traffic-lights-layer';
+const TRAFFIC_LIGHT_IMAGE_ID = 'route-traffic-light-icon';
+
+const TRAFFIC_LINE_COLOR_EXPRESSION: maplibregl.ExpressionSpecification = [
+  'match',
+  ['get', 'traffic'],
+  'heavy',
+  '#ef4444',
+  'moderate',
+  '#f59e0b',
+  '#2563eb',
+];
+
+const FLOW_DASH_FRAMES: ReadonlyArray<number[]> = [
+  [0, 4, 3],
+  [0.5, 4, 2.5],
+  [1, 4, 2],
+  [1.5, 4, 1.5],
+  [2, 4, 1],
+  [2.5, 4, 0.5],
+  [3, 4, 0],
+  [0, 0.5, 3, 3.5],
+  [0, 1, 3, 3],
+  [0, 1.5, 3, 2.5],
+  [0, 2, 3, 2],
+  [0, 2.5, 3, 1.5],
+  [0, 3, 3, 1],
+  [0, 3.5, 3, 0.5],
+];
+
+export class MapView {
+  private readonly map: maplibregl.Map;
+  private markers: Marker[] = [];
+  private alertMarkers: Marker[] = [];
+  private currentWaypoints: ReadonlyArray<Waypoint> = [];
+  private isStyleLoaded = false;
+  private pendingRoute: RoutePlan | null = null;
+  private currentRoute: RoutePlan | null = null;
+  private layers: MapLayerOptions = {
+    showFlow: true,
+    showTraffic: true,
+    showTrafficLights: true,
+    showAlerts: true,
+  };
+  private flowAnimationId: number | null = null;
+  private flowStep = 0;
+  private lastFlowTimestamp = 0;
+
+  constructor(
+    containerId: string,
+    private readonly eventBus: EventBus<AppEvents>
+  ) {
+    this.map = this.createMap(containerId);
+    this.registerMapEvents();
+    this.registerBusListeners();
+  }
+
+  public resize(): void {
+    this.map.resize();
+    if (this.currentWaypoints.length === 1) {
+      this.map.jumpTo({
+        center: this.currentWaypoints[0].coordinate.toLngLat(),
+        zoom: SINGLE_PIN_ZOOM,
+      });
+    }
+  }
+
+  private createMap(containerId: string): maplibregl.Map {
+    return new maplibregl.Map({
+      container: containerId,
+      center: DEFAULT_CENTER,
+      zoom: DEFAULT_ZOOM,
+      attributionControl: false,
+      style: 'https://tiles.openfreemap.org/styles/bright',
+    });
+  }
+
+  private registerMapEvents(): void {
+    this.map.addControl(
+      new maplibregl.NavigationControl({ showCompass: false }),
+      'bottom-right'
+    );
+
+    this.map.on('load', () => {
+      this.isStyleLoaded = true;
+      this.initializeRouteLayers();
+      if (this.pendingRoute) {
+        this.renderRoute(this.pendingRoute);
+        this.pendingRoute = null;
+      }
+    });
+
+    this.map.on('click', (event) => {
+      const coordinate = new Coordinate(event.lngLat.lat, event.lngLat.lng);
+      this.eventBus.emit('map:clicked', { coordinate });
+    });
+  }
+
+  private registerBusListeners(): void {
+    this.eventBus.on('waypoints:changed', ({ waypoints }) => {
+      this.currentWaypoints = waypoints;
+      this.renderMarkers(waypoints);
+      if (waypoints.length === 1) {
+        this.map.resize();
+        this.map.flyTo({
+          center: waypoints[0].coordinate.toLngLat(),
+          zoom: SINGLE_PIN_ZOOM,
+          duration: 450,
+        });
+      }
+    });
+
+    this.eventBus.on('route:calculated', ({ routePlan }) => {
+      this.renderRoute(routePlan);
+    });
+
+    this.eventBus.on('route:cleared', () => {
+      this.clearRouteLine();
+    });
+
+    this.eventBus.on('map:layers-changed', ({ layers }) => {
+      this.layers = layers;
+      this.applyLayerOptions();
+    });
+  }
+
+  private initializeRouteLayers(): void {
+    this.map.addSource(ROUTE_SOURCE_ID, {
+      type: 'geojson',
+      data: this.createEmptyFeatureCollection(),
+    });
+
+    this.map.addLayer({
+      id: ROUTE_CASING_LAYER_ID,
+      type: 'line',
+      source: ROUTE_SOURCE_ID,
+      layout: { 'line-join': 'round', 'line-cap': 'round' },
+      paint: { 'line-color': '#0f172a', 'line-width': 9, 'line-opacity': 0.5 },
+    });
+
+    this.map.addLayer({
+      id: ROUTE_LINE_LAYER_ID,
+      type: 'line',
+      source: ROUTE_SOURCE_ID,
+      layout: { 'line-join': 'round', 'line-cap': 'round' },
+      paint: {
+        'line-color': TRAFFIC_LINE_COLOR_EXPRESSION,
+        'line-width': 5.5,
+        'line-opacity': 0.95,
+      },
+    });
+
+    this.map.addLayer({
+      id: ROUTE_FLOW_LAYER_ID,
+      type: 'line',
+      source: ROUTE_SOURCE_ID,
+      layout: { 'line-join': 'round', 'line-cap': 'butt' },
+      paint: {
+        'line-color': 'rgba(255, 255, 255, 0.82)',
+        'line-width': 2.5,
+        'line-dasharray': [0, 4, 3],
+      },
+    });
+
+    this.registerRouteArrowImage();
+    this.map.addLayer({
+      id: ROUTE_ARROWS_LAYER_ID,
+      type: 'symbol',
+      source: ROUTE_SOURCE_ID,
+      layout: {
+        'symbol-placement': 'line',
+        'symbol-spacing': 75,
+        'icon-image': ROUTE_ARROW_IMAGE_ID,
+        'icon-size': 0.85,
+        'icon-allow-overlap': true,
+        'icon-ignore-placement': true,
+      },
+    });
+
+    this.registerTrafficLightImage();
+    this.map.addSource(TRAFFIC_LIGHTS_SOURCE_ID, {
+      type: 'geojson',
+      data: this.createEmptyFeatureCollection(),
+    });
+    this.map.addLayer({
+      id: TRAFFIC_LIGHTS_LAYER_ID,
+      type: 'symbol',
+      source: TRAFFIC_LIGHTS_SOURCE_ID,
+      layout: {
+        'icon-image': TRAFFIC_LIGHT_IMAGE_ID,
+        'icon-size': 0.85,
+        'icon-allow-overlap': false,
+        'icon-padding': 4,
+      },
+    });
+
+    this.applyLayerOptions();
+  }
+
+  private registerTrafficLightImage(): void {
+    if (this.map.hasImage(TRAFFIC_LIGHT_IMAGE_ID)) return;
+
+    const width = 22;
+    const height = 34;
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    ctx.fillStyle = '#0f172a';
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(3, 2, width - 6, height - 4, 7);
+    ctx.fill();
+    ctx.stroke();
+
+    const lights: Array<{ y: number; color: string }> = [
+      { y: 9, color: '#ef4444' },
+      { y: 17, color: '#f59e0b' },
+      { y: 25, color: '#22c55e' },
+    ];
+    for (const light of lights) {
+      ctx.fillStyle = light.color;
+      ctx.beginPath();
+      ctx.arc(width / 2, light.y, 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    const imageData = ctx.getImageData(0, 0, width, height);
+    this.map.addImage(TRAFFIC_LIGHT_IMAGE_ID, {
+      width,
+      height,
+      data: new Uint8Array(imageData.data.buffer),
+    });
+  }
+
+  private applyLayerOptions(): void {
+    if (this.currentRoute) {
+      this.renderAlertMarkers(this.currentRoute);
+    }
+
+    if (!this.isStyleLoaded) return;
+
+    const flowVisibility = this.layers.showFlow ? 'visible' : 'none';
+    if (this.map.getLayer(ROUTE_FLOW_LAYER_ID)) {
+      this.map.setLayoutProperty(ROUTE_FLOW_LAYER_ID, 'visibility', flowVisibility);
+    }
+    if (this.map.getLayer(ROUTE_ARROWS_LAYER_ID)) {
+      this.map.setLayoutProperty(ROUTE_ARROWS_LAYER_ID, 'visibility', flowVisibility);
+    }
+
+    if (this.layers.showFlow && this.currentRoute) {
+      this.startFlowAnimation();
+    } else {
+      this.stopFlowAnimation();
+    }
+
+    if (this.map.getLayer(ROUTE_LINE_LAYER_ID)) {
+      this.map.setPaintProperty(
+        ROUTE_LINE_LAYER_ID,
+        'line-color',
+        this.layers.showTraffic ? TRAFFIC_LINE_COLOR_EXPRESSION : '#2563eb'
+      );
+    }
+
+    if (this.map.getLayer(TRAFFIC_LIGHTS_LAYER_ID)) {
+      this.map.setLayoutProperty(
+        TRAFFIC_LIGHTS_LAYER_ID,
+        'visibility',
+        this.layers.showTrafficLights ? 'visible' : 'none'
+      );
+    }
+  }
+
+  private registerRouteArrowImage(): void {
+    if (this.map.hasImage(ROUTE_ARROW_IMAGE_ID)) return;
+
+    const size = 20;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 2.6;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(6, 4);
+    ctx.lineTo(14, 10);
+    ctx.lineTo(6, 16);
+    ctx.stroke();
+
+    const imageData = ctx.getImageData(0, 0, size, size);
+    this.map.addImage(ROUTE_ARROW_IMAGE_ID, {
+      width: size,
+      height: size,
+      data: new Uint8Array(imageData.data.buffer),
+    });
+  }
+
+  private startFlowAnimation(): void {
+    if (this.flowAnimationId !== null) return;
+
+    const tick = (timestamp: number): void => {
+      if (timestamp - this.lastFlowTimestamp >= 75) {
+        this.lastFlowTimestamp = timestamp;
+        this.flowStep = (this.flowStep + 1) % FLOW_DASH_FRAMES.length;
+        if (this.isStyleLoaded && this.map.getLayer(ROUTE_FLOW_LAYER_ID)) {
+          this.map.setPaintProperty(
+            ROUTE_FLOW_LAYER_ID,
+            'line-dasharray',
+            FLOW_DASH_FRAMES[this.flowStep]
+          );
+        }
+      }
+      this.flowAnimationId = window.requestAnimationFrame(tick);
+    };
+
+    this.flowAnimationId = window.requestAnimationFrame(tick);
+  }
+
+  private stopFlowAnimation(): void {
+    if (this.flowAnimationId !== null) {
+      window.cancelAnimationFrame(this.flowAnimationId);
+      this.flowAnimationId = null;
+    }
+  }
+
+  private renderMarkers(waypoints: ReadonlyArray<Waypoint>): void {
+    this.markers.forEach((marker) => marker.remove());
+    this.markers = waypoints.map((waypoint, index) => {
+      const element = this.createMarkerElement(waypoint, index);
+      return new maplibregl.Marker({ element })
+        .setLngLat(waypoint.coordinate.toLngLat())
+        .setPopup(
+          new maplibregl.Popup({ offset: 20, maxWidth: '260px' }).setHTML(
+            this.buildPopupHtml(waypoint)
+          )
+        )
+        .addTo(this.map);
+    });
+  }
+
+  private buildPopupHtml(waypoint: Waypoint): string {
+    const openTime = waypoint.formatReceivingTime();
+    const addressLine = waypoint.address
+      ? `<p class="map-popup-address">${this.escapeHtml(waypoint.address)}</p>`
+      : '';
+    const timeLine = openTime
+      ? `<span class="map-popup-time">Abre às ${this.escapeHtml(openTime)}</span>`
+      : '';
+
+    return `
+      <div class="map-popup-card">
+        <strong class="map-popup-title">${this.escapeHtml(waypoint.label)}</strong>
+        ${addressLine}
+        ${timeLine}
+      </div>
+    `;
+  }
+
+  private escapeHtml(value: string): string {
+    return value
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  private createMarkerElement(waypoint: Waypoint, index: number): HTMLDivElement {
+    const el = document.createElement('div');
+    el.className = 'map-marker';
+    if (waypoint.role === 'origin') el.classList.add('map-marker-origin');
+    else if (waypoint.role === 'destination') el.classList.add('map-marker-destination');
+
+    el.textContent = waypoint.markerText ?? String(index + 1);
+    return el;
+  }
+
+  private renderRoute(routePlan: RoutePlan): void {
+    if (!this.isStyleLoaded) {
+      this.pendingRoute = routePlan;
+      return;
+    }
+
+    const source = this.map.getSource(ROUTE_SOURCE_ID) as GeoJSONSource | undefined;
+    if (!source) return;
+
+    const features: GeoJSON.Feature[] =
+      routePlan.trafficSegments.length > 0
+        ? routePlan.trafficSegments.map((seg) => ({
+          type: 'Feature',
+          properties: { traffic: seg.level },
+          geometry: {
+            type: 'LineString',
+            coordinates: seg.coordinates.map((c) => c.toLngLat()),
+          },
+        }))
+        : [
+          {
+            type: 'Feature',
+            properties: { traffic: 'free' },
+            geometry: {
+              type: 'LineString',
+              coordinates: routePlan.geometry.map((c) => c.toLngLat()),
+            },
+          },
+        ];
+
+    this.currentRoute = routePlan;
+    source.setData({ type: 'FeatureCollection', features });
+
+    const lightsSource = this.map.getSource(TRAFFIC_LIGHTS_SOURCE_ID) as GeoJSONSource | undefined;
+    lightsSource?.setData({
+      type: 'FeatureCollection',
+      features: routePlan.trafficLightLocations.map((coord) => ({
+        type: 'Feature',
+        properties: {},
+        geometry: {
+          type: 'Point',
+          coordinates: coord.toLngLat(),
+        },
+      })),
+    });
+
+    this.applyLayerOptions();
+    this.fitBoundsToCoordinates(routePlan.geometry.map((c) => c.toLngLat()));
+  }
+
+  private renderAlertMarkers(routePlan: RoutePlan): void {
+    this.alertMarkers.forEach((marker) => marker.remove());
+    if (!this.layers.showAlerts) {
+      this.alertMarkers = [];
+      return;
+    }
+
+    this.alertMarkers = routePlan.alerts
+      .filter((alert) => Boolean(alert.coordinate))
+      .map((alert) => {
+        const el = document.createElement('div');
+        el.className = `alert-map-pin alert-pin-${alert.severity}`;
+        el.textContent = '!';
+        return new maplibregl.Marker({ element: el })
+          .setLngLat(alert.coordinate!.toLngLat())
+          .setPopup(new maplibregl.Popup({ offset: 18 }).setText(alert.title))
+          .addTo(this.map);
+      });
+  }
+
+  private clearRouteLine(): void {
+    this.currentRoute = null;
+    this.stopFlowAnimation();
+    this.alertMarkers.forEach((marker) => marker.remove());
+    this.alertMarkers = [];
+    if (!this.isStyleLoaded) return;
+    const source = this.map.getSource(ROUTE_SOURCE_ID) as GeoJSONSource | undefined;
+    source?.setData(this.createEmptyFeatureCollection());
+    const lightsSource = this.map.getSource(TRAFFIC_LIGHTS_SOURCE_ID) as GeoJSONSource | undefined;
+    lightsSource?.setData(this.createEmptyFeatureCollection());
+  }
+
+  private fitBoundsToCoordinates(coordinates: Array<[number, number]>): void {
+    if (coordinates.length === 0) return;
+
+    const bounds = coordinates.reduce(
+      (acc, coord) => acc.extend(coord),
+      new LngLatBounds(coordinates[0], coordinates[0])
+    );
+
+    this.map.fitBounds(bounds, {
+      padding: { top: 48, bottom: 110, left: 48, right: 48 },
+      maxZoom: 14,
+      duration: 500,
+    });
+  }
+
+  private createEmptyFeatureCollection(): GeoJSON.FeatureCollection {
+    return { type: 'FeatureCollection', features: [] };
+  }
+}

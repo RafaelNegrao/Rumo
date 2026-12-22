@@ -1,0 +1,18 @@
+import { Waypoint } from '../models/Waypoint';
+
+export interface OptimizationContext {
+  truckWeightTons?: number;
+  hasFixedOrigin?: boolean;
+}
+
+export interface OptimizationResult {
+  orderedWaypoints: ReadonlyArray<Waypoint>;
+  distanceSavedKm: number;
+}
+
+export interface IRouteOptimizer {
+  optimize(
+    waypoints: ReadonlyArray<Waypoint>,
+    context?: OptimizationContext
+  ): Promise<OptimizationResult>;
+}

@@ -1,0 +1,467 @@
+import { APP_INFO } from '../core/AppInfo';
+import { AppEvents } from '../core/events/AppEvents';
+import { EventBus } from '../core/events/EventBus';
+import { AppSettings } from '../domain/models/AppSettings';
+import { Store } from '../domain/models/Store';
+import { SearchableDropdown, SelectOption } from './components/SearchableSelect';
+
+const PREVIEW_DEBOUNCE_MS = 650;
+
+export class SettingsView {
+  private readonly container: HTMLElement;
+  private readonly dropdown = new SearchableDropdown();
+  private settings: AppSettings = AppSettings.createDefault();
+  private stores: ReadonlyArray<Store> = [];
+  private globalStartId = 'headquarters';
+  private globalEndId = 'headquarters';
+  private debounceTimer: number | null = null;
+
+  constructor(
+    containerId: string,
+    private readonly eventBus: EventBus<AppEvents>
+  ) {
+    const element = document.getElementById(containerId);
+    if (!element) {
+      throw new Error(`Container #${containerId} not found`);
+    }
+    this.container = element;
+    this.container.classList.add('is-hidden');
+    this.renderShell();
+    this.bindFormEvents();
+    this.registerBusListeners();
+  }
+
+  private registerBusListeners(): void {
+    this.eventBus.on('nav:tab-changed', ({ tab }) => {
+      this.dropdown.close();
+      this.container.classList.toggle('is-hidden', tab !== 'settings');
+    });
+
+    this.eventBus.on('settings:changed', ({ settings }) => {
+      this.settings = settings;
+      this.renderCurrentHeadquarters();
+      this.renderEndpointsState();
+      this.syncFuelInputs();
+    });
+
+    this.eventBus.on('stores:changed', ({ stores }) => {
+      this.stores = stores;
+      this.renderEndpointsState();
+    });
+
+    this.eventBus.on('matrix:changed', ({ globalStartId, globalEndId }) => {
+      this.globalStartId = globalStartId;
+      this.globalEndId = globalEndId;
+      this.renderEndpointsState();
+    });
+
+    this.eventBus.on('settings:hq-resolved', ({ fullAddress }) => {
+      const resolvedEl = document.getElementById('hq-resolved-preview');
+      if (resolvedEl) {
+        resolvedEl.textContent = fullAddress;
+        resolvedEl.classList.remove('is-hidden');
+      }
+    });
+  }
+
+  private renderShell(): void {
+    this.container.innerHTML = `
+      <div class="workspace-header">
+        <h2>Configurações</h2>
+      </div>
+
+      <div class="settings-scroll">
+        <div class="settings-grid">
+          <div class="settings-col">
+            <section class="crud-card settings-card">
+              <div class="settings-card-header">
+                <h3>Matriz</h3>
+              </div>
+              <div id="hq-current-slot"></div>
+              <form id="hq-form" class="entity-form">
+                <input
+                  id="hq-name"
+                  type="text"
+                  placeholder="Nome da Matriz (ex: Matriz / CD Central)"
+                  value="Matriz"
+                />
+                <div class="address-field-row">
+                  <input
+                    id="hq-address"
+                    type="text"
+                    placeholder="CEP ou endereço da Matriz"
+                    required
+                  />
+                  <input
+                    id="hq-number"
+                    class="input-street-number"
+                    type="text"
+                    placeholder="Nº"
+                    title="Número"
+                  />
+                  <button
+                    type="button"
+                    id="hq-preview-btn"
+                    class="btn-icon-square"
+                    title="Localizar Matriz no mapa"
+                    aria-label="Localizar Matriz no mapa"
+                  >
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <polygon points="1 6 1 22 8 18 16 22 23 18 23 2 16 6 8 2 1 6"></polygon>
+                      <line x1="8" y1="2" x2="8" y2="18"></line>
+                      <line x1="16" y1="6" x2="16" y2="22"></line>
+                    </svg>
+                  </button>
+                </div>
+                <div id="hq-resolved-preview" class="resolved-address-box is-hidden"></div>
+                <div class="settings-actions-right">
+                  <button type="submit" class="btn-primary-sm">Salvar Matriz</button>
+                </div>
+              </form>
+            </section>
+
+            <section class="crud-card settings-card">
+              <div class="settings-card-header">
+                <h3>Operação e Diesel</h3>
+                <span id="fuel-saved-badge" class="fuel-saved-badge is-hidden">Salvo</span>
+              </div>
+              <form id="fuel-form" class="entity-form">
+                <div class="settings-ops-grid">
+                  <label class="metric-input">
+                    <span>Preço do Diesel</span>
+                    <div class="input-unit">
+                      <input id="fuel-price" type="number" step="any" min="0.01" value="6.20" />
+                      <em>R$/L</em>
+                    </div>
+                  </label>
+                  <label class="metric-input">
+                    <span>Consumo médio</span>
+                    <div class="input-unit">
+                      <input id="fuel-km-per-liter" type="number" step="any" min="0.1" value="3.5" />
+                      <em>km/L</em>
+                    </div>
+                  </label>
+                  <label class="metric-input">
+                    <span>Descarregamento / loja</span>
+                    <div class="input-unit">
+                      <input id="unloading-minutes" type="number" step="1" min="0" value="20" />
+                      <em>min</em>
+                    </div>
+                  </label>
+                </div>
+                <div class="settings-actions-right">
+                  <button type="submit" class="btn-primary-sm">Salvar</button>
+                </div>
+              </form>
+            </section>
+          </div>
+
+          <div class="settings-col">
+            <section class="crud-card settings-card">
+              <div class="settings-card-header">
+                <h3>Saída e Retorno Padrão</h3>
+              </div>
+              <div class="settings-endpoints-grid">
+                <div class="settings-endpoint-field">
+                  <span class="endpoint-field-label">
+                    <i class="endpoint-dot endpoint-dot-start"></i>
+                    Início (Saída)
+                  </span>
+                  <button type="button" id="settings-start-btn" class="endpoint-trigger endpoint-trigger-full">
+                    <span id="settings-start-label">Matriz</span>
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4">
+                      <polyline points="6 9 12 15 18 9"></polyline>
+                    </svg>
+                  </button>
+                </div>
+
+                <div class="settings-endpoint-field">
+                  <span class="endpoint-field-label">
+                    <i class="endpoint-dot endpoint-dot-end"></i>
+                    Fim (Retorno)
+                  </span>
+                  <button type="button" id="settings-end-btn" class="endpoint-trigger endpoint-trigger-full">
+                    <span id="settings-end-label">Matriz</span>
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4">
+                      <polyline points="6 9 12 15 18 9"></polyline>
+                    </svg>
+                  </button>
+                </div>
+              </div>
+            </section>
+
+            <section class="crud-card settings-card about-app-card">
+              <div class="settings-card-header">
+                <h3>Sobre o aplicativo</h3>
+                <span class="about-version-pill">v${APP_INFO.version}</span>
+              </div>
+              <div class="about-app-hero">
+                <div class="about-app-mark" aria-hidden="true">
+                  <img
+                    src="/app-icon.png"
+                    alt="${APP_INFO.name}"
+                    class="about-app-icon-img"
+                    draggable="false"
+                  />
+                </div>
+                <div class="about-app-copy">
+                  <strong class="about-app-name">${APP_INFO.name}</strong>
+                  <span class="about-app-tagline">${APP_INFO.tagline}</span>
+                </div>
+              </div>
+              <p class="about-app-desc">${APP_INFO.description}</p>
+              <div class="about-meta-grid">
+                <div class="about-meta-item">
+                  <span class="about-meta-label">Versão</span>
+                  <strong class="about-meta-value">v${APP_INFO.version}</strong>
+                </div>
+                <div class="about-meta-item">
+                  <span class="about-meta-label">Plataforma</span>
+                  <strong class="about-meta-value">${APP_INFO.platform}</strong>
+                </div>
+                <div class="about-meta-item">
+                  <span class="about-meta-label">Roteirização</span>
+                  <strong class="about-meta-value">${APP_INFO.routingEngine}</strong>
+                </div>
+                <div class="about-meta-item">
+                  <span class="about-meta-label">Mapas</span>
+                  <strong class="about-meta-value">${APP_INFO.mapsEngine}</strong>
+                </div>
+              </div>
+            </section>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  private renderCurrentHeadquarters(): void {
+    const slot = document.getElementById('hq-current-slot');
+    if (!slot) return;
+
+    const hq = this.settings.headquarters;
+    if (!hq) {
+      slot.innerHTML = '';
+      return;
+    }
+
+    slot.innerHTML = `
+      <div class="entity-card">
+        <div class="entity-info">
+          <div class="entity-title-row">
+            <strong class="entity-title">${this.escapeHtml(hq.label)}</strong>
+            <span class="time-badge">Ativa</span>
+          </div>
+          <span class="entity-sub" title="${this.escapeHtml(hq.address)}">
+            ${this.escapeHtml(hq.address)}
+          </span>
+        </div>
+        <div class="entity-actions">
+          <button
+            type="button"
+            id="hq-clear-btn"
+            class="entity-delete"
+            title="Remover Matriz"
+          >
+            &times;
+          </button>
+        </div>
+      </div>
+    `;
+
+    document.getElementById('hq-clear-btn')?.addEventListener('click', () => {
+      this.eventBus.emit('settings:hq-clear-requested', undefined);
+    });
+  }
+
+  private renderEndpointsState(): void {
+    const startLabel = document.getElementById('settings-start-label');
+    const endLabel = document.getElementById('settings-end-label');
+
+    if (startLabel) {
+      startLabel.textContent = this.resolveEndpointLabel(
+        this.globalStartId,
+        'Sem saída fixa'
+      );
+    }
+    if (endLabel) {
+      endLabel.textContent = this.resolveEndpointLabel(
+        this.globalEndId,
+        'Sem retorno'
+      );
+    }
+  }
+
+  private syncFuelInputs(): void {
+    const priceInput = document.getElementById('fuel-price') as HTMLInputElement | null;
+    const kmInput = document.getElementById(
+      'fuel-km-per-liter'
+    ) as HTMLInputElement | null;
+    const unloadInput = document.getElementById(
+      'unloading-minutes'
+    ) as HTMLInputElement | null;
+    if (priceInput) priceInput.value = String(this.settings.dieselPricePerLiter);
+    if (kmInput) kmInput.value = String(this.settings.truckKmPerLiter);
+    if (unloadInput) {
+      unloadInput.value = String(this.settings.unloadingMinutesPerStore);
+    }
+  }
+
+  private bindFormEvents(): void {
+    const form = document.getElementById('hq-form') as HTMLFormElement | null;
+    const nameInput = document.getElementById('hq-name') as HTMLInputElement | null;
+    const addressInput = document.getElementById('hq-address') as HTMLInputElement | null;
+    const numberInput = document.getElementById('hq-number') as HTMLInputElement | null;
+    const previewBtn = document.getElementById('hq-preview-btn');
+    const resolvedEl = document.getElementById('hq-resolved-preview');
+
+    const triggerPreview = (): void => {
+      const address = addressInput?.value.trim() ?? '';
+      const name = nameInput?.value.trim() || 'Matriz';
+      const streetNumber = numberInput?.value.trim() ?? '';
+      if (address.length < 4) return;
+
+      this.eventBus.emit('settings:hq-preview-requested', {
+        name,
+        address,
+        streetNumber,
+      });
+    };
+
+    const schedulePreview = (): void => {
+      if (this.debounceTimer !== null) {
+        window.clearTimeout(this.debounceTimer);
+      }
+      this.debounceTimer = window.setTimeout(triggerPreview, PREVIEW_DEBOUNCE_MS);
+    };
+
+    addressInput?.addEventListener('input', schedulePreview);
+    numberInput?.addEventListener('input', schedulePreview);
+    previewBtn?.addEventListener('click', triggerPreview);
+
+    form?.addEventListener('submit', (event) => {
+      event.preventDefault();
+      const name = nameInput?.value.trim() || 'Matriz';
+      const address = addressInput?.value.trim() ?? '';
+      const streetNumber = numberInput?.value.trim() ?? '';
+      if (!address) return;
+
+      this.eventBus.emit('settings:hq-save-requested', {
+        name,
+        address,
+        streetNumber,
+      });
+
+      if (addressInput) addressInput.value = '';
+      if (numberInput) numberInput.value = '';
+      if (resolvedEl) {
+        resolvedEl.textContent = '';
+        resolvedEl.classList.add('is-hidden');
+      }
+    });
+
+    document
+      .getElementById('settings-start-btn')
+      ?.addEventListener('click', (event) => {
+        event.stopPropagation();
+        const anchor = event.currentTarget as HTMLElement;
+        this.dropdown.open({
+          anchor,
+          options: this.buildEndpointOptions('Sem saída fixa'),
+          selectedValue: this.globalStartId,
+          placeholder: 'Buscar local de saída...',
+          emptyText: 'Nenhum local encontrado',
+          onSelect: (value) => {
+            this.eventBus.emit('matrix:endpoints-changed', {
+              startId: value ?? 'none',
+              endId: this.globalEndId,
+            });
+          },
+        });
+      });
+
+    document
+      .getElementById('settings-end-btn')
+      ?.addEventListener('click', (event) => {
+        event.stopPropagation();
+        const anchor = event.currentTarget as HTMLElement;
+        this.dropdown.open({
+          anchor,
+          options: this.buildEndpointOptions('Sem retorno'),
+          selectedValue: this.globalEndId,
+          placeholder: 'Buscar local de retorno...',
+          emptyText: 'Nenhum local encontrado',
+          onSelect: (value) => {
+            this.eventBus.emit('matrix:endpoints-changed', {
+              startId: this.globalStartId,
+              endId: value ?? 'none',
+            });
+          },
+        });
+      });
+
+    const fuelForm = document.getElementById('fuel-form') as HTMLFormElement | null;
+    fuelForm?.addEventListener('submit', (event) => {
+      event.preventDefault();
+      const price = Number(
+        (document.getElementById('fuel-price') as HTMLInputElement | null)?.value
+      );
+      const kmPerLiter = Number(
+        (document.getElementById('fuel-km-per-liter') as HTMLInputElement | null)
+          ?.value
+      );
+      const unloadingMinutes = Number(
+        (document.getElementById('unloading-minutes') as HTMLInputElement | null)
+          ?.value
+      );
+      if (!Number.isFinite(price) || price <= 0) return;
+      if (!Number.isFinite(kmPerLiter) || kmPerLiter <= 0) return;
+      if (!Number.isFinite(unloadingMinutes) || unloadingMinutes < 0) return;
+
+      this.eventBus.emit('settings:fuel-save-requested', {
+        dieselPricePerLiter: price,
+        truckKmPerLiter: kmPerLiter,
+        unloadingMinutesPerStore: unloadingMinutes,
+      });
+
+      const badge = document.getElementById('fuel-saved-badge');
+      if (badge) {
+        badge.classList.remove('is-hidden');
+        window.setTimeout(() => badge.classList.add('is-hidden'), 1800);
+      }
+    });
+  }
+
+  private buildEndpointOptions(noneLabel: string): SelectOption[] {
+    const hqLabel = this.settings.headquarters?.label ?? 'Matriz (não definida)';
+    return [
+      {
+        value: 'headquarters',
+        label: hqLabel,
+        subtitle: 'Matriz configurada acima',
+      },
+      { value: 'none', label: noneLabel, subtitle: 'Não incluir ponto fixo' },
+      ...this.stores.map((store) => ({
+        value: store.id,
+        label: store.name,
+        subtitle: store.address,
+      })),
+    ];
+  }
+
+  private resolveEndpointLabel(endpointId: string, noneLabel: string): string {
+    if (endpointId === 'none') return noneLabel;
+    if (endpointId === 'headquarters') {
+      return this.settings.headquarters?.label ?? 'Matriz (não definida)';
+    }
+    return this.stores.find((s) => s.id === endpointId)?.name ?? noneLabel;
+  }
+
+  private escapeHtml(value: string): string {
+    return value
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+}
