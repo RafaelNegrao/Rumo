@@ -1,4 +1,6 @@
-![Capa do Rumo](./docs/showcase/00-capa-rumo.jpg)
+<p align="center">
+  <img src="./docs/showcase/00-capa-rumo.jpg" alt="Capa do Rumo" width="100%" />
+</p>
 
 # Rumo
 
@@ -8,17 +10,18 @@ Organize motoristas, lojas, capacidades de carga e janelas de recebimento em uma
 
 ## Showcase
 
-| Matriz de Rotas | Otimização N×N & IA |
-| :---: | :---: |
-| ![Matriz de Rotas](./docs/showcase/01-matriz-rotas.jpg) | ![Otimização N×N & IA](./docs/showcase/02-otimizacao-ia-matriz-nxn.jpg) |
-
-| Mapa Interativo | Pedidos do Dia & Frota IA |
-| :---: | :---: |
-| ![Mapa Interativo](./docs/showcase/03-mapa-interativo.jpg) | ![Pedidos do Dia & Frota IA](./docs/showcase/04-pedidos-do-dia.jpg) |
-
-| Calendário de Itinerários | Cadastros & SQLite Local |
-| :---: | :---: |
-| ![Calendário de Itinerários](./docs/showcase/05-calendario-itinerarios.jpg) | ![Cadastros & SQLite Local](./docs/showcase/06-cadastros-sqlite.jpg) |
+<p align="center">
+  <img src="./docs/showcase/01-matriz-rotas.jpg" alt="Matriz de Rotas" width="49%" />
+  <img src="./docs/showcase/02-otimizacao-ia-matriz-nxn.jpg" alt="Otimização N×N & IA" width="49%" />
+</p>
+<p align="center">
+  <img src="./docs/showcase/03-mapa-interativo.jpg" alt="Mapa Interativo" width="49%" />
+  <img src="./docs/showcase/04-pedidos-do-dia.jpg" alt="Pedidos do Dia & Frota IA" width="49%" />
+</p>
+<p align="center">
+  <img src="./docs/showcase/05-calendario-itinerarios.jpg" alt="Calendário de Itinerários" width="49%" />
+  <img src="./docs/showcase/06-cadastros-sqlite.jpg" alt="Cadastros & SQLite Local" width="49%" />
+</p>
 
 ## Recursos
 
