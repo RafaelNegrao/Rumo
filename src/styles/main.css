@@ -7867,59 +7867,61 @@ body.is-chip-dragging {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  justify-content: center;
+  justify-content: flex-start;
   align-items: stretch;
-  gap: 0;
-  padding: 5px 7px;
-  border-radius: 6px;
-  background: #edf6f0;
-  border: 1px solid #cce3d4;
+  gap: 5px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  background: #edf7f1;
+  border: 1px solid #cce3d5;
   overflow: hidden;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
 }
 
 .cal-itinerary-card:hover {
-  background: #e1f1e6;
+  background: #e1f2e7;
   border-color: #9ec9ae;
+}
+
+.cal-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.cal-card-day-num {
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: #1e2f24;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
 }
 
 .cal-card-rows {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2.5px;
 }
 
-.cal-metric-line {
+.cal-icon-row {
   display: flex;
-  align-items: baseline;
-  justify-content: space-between;
+  align-items: center;
   gap: 6px;
-  padding: 1px 0;
-  border-bottom: 1px solid rgba(30, 47, 36, 0.08);
-  font-variant-numeric: tabular-nums;
-  line-height: 1.2;
-}
-
-.cal-metric-line:last-child {
-  border-bottom: 0;
-}
-
-.cal-metric-label {
-  font-size: 0.62rem;
-  color: #4b6355;
-  white-space: nowrap;
-}
-
-.cal-metric-value {
-  font-size: 0.67rem;
-  font-weight: 700;
+  font-size: 0.72rem;
+  font-weight: 500;
   color: #1e2f24;
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.cal-metric-line.is-saving .cal-metric-value {
-  color: #047857;
+.cal-icon-row svg {
+  color: #5b7265;
+  flex-shrink: 0;
 }
 
 .cal-card-icon-btn {

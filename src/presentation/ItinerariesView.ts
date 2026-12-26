@@ -123,58 +123,32 @@ export class ItinerariesView {
       .filter(Boolean)
       .join(' ');
 
-    const headerActions = primaryItinerary
-      ? `
-        <div class="cal-day-header-actions">
-          <button
-            type="button"
-            class="cal-card-icon-btn is-view"
-            data-load-itinerary-id="${primaryItinerary.id}"
-            title="Ver itinerário"
-            aria-label="Ver itinerário"
-          >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
-              <circle cx="12" cy="12" r="3"></circle>
-            </svg>
-          </button>
-          <button
-            type="button"
-            class="cal-card-icon-btn is-del"
-            data-delete-itinerary-id="${primaryItinerary.id}"
-            title="Excluir itinerário"
-            aria-label="Excluir itinerário"
-          >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <polyline points="3 6 5 6 21 6"></polyline>
-              <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path>
-              <path d="M10 11v6"></path>
-              <path d="M14 11v6"></path>
-              <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"></path>
-            </svg>
-          </button>
+    const dayLabel = String(cell.dayNumber).padStart(2, '0');
+
+    if (!primaryItinerary) {
+      return `
+        <div class="${classes}" data-date="${cell.isoDate}">
+          <div class="calendar-day-top">
+            <span class="calendar-day-num">${dayLabel}</span>
+          </div>
         </div>
-      `
-      : '';
+      `;
+    }
 
     return `
       <div class="${classes}" data-date="${cell.isoDate}">
-        <div class="calendar-day-top">
-          <span class="calendar-day-num">${cell.dayNumber}</span>
-          ${headerActions}
-        </div>
-        <div class="calendar-day-items">
-          ${dayItineraries.map((item) => this.renderItineraryChip(item)).join('')}
-        </div>
+        ${this.renderItineraryChip(primaryItinerary, dayLabel)}
       </div>
     `;
   }
 
-  private renderItineraryChip(itinerary: DailyItinerary): string {
-    const totalKm = itinerary.getTotalDistanceKm().toLocaleString('pt-BR', {
-      minimumFractionDigits: 1,
-      maximumFractionDigits: 1,
-    });
+  private renderItineraryChip(
+    itinerary: DailyItinerary,
+    dayLabel: string
+  ): string {
+    const totalKm = Math.round(itinerary.getTotalDistanceKm()).toLocaleString(
+      'pt-BR'
+    );
     const totalDiesel = itinerary.getTotalDieselCost().toLocaleString('pt-BR', {
       minimumFractionDigits: 2,
       maximumFractionDigits: 2,
@@ -188,41 +162,7 @@ export class ItinerariesView {
     const weightLabel =
       totalWeightKg >= 1000
         ? `${(totalWeightKg / 1000).toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} t`
-        : totalWeightKg > 0
-          ? `${Math.round(totalWeightKg).toLocaleString('pt-BR')} kg`
-          : '';
-    const savingCost = this.computeItinerarySaving(itinerary);
-
-    const rows: Array<{ label: string; value: string; modifier?: string }> = [
-      { label: 'Distância', value: `${totalKm} km` },
-      { label: 'Diesel', value: `R$ ${totalDiesel}` },
-      {
-        label: 'Frota',
-        value: `${routeCount}c · ${storeCount} lojas`,
-      },
-    ];
-
-    if (weightLabel) {
-      rows.push({ label: 'Peso', value: weightLabel });
-    }
-
-    if (savingCost >= 1) {
-      rows.push({
-        label: 'Saving',
-        value: `-R$ ${savingCost.toLocaleString('pt-BR', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`,
-        modifier: 'is-saving',
-      });
-    }
-
-    const linesHtml = rows
-      .map(
-        (row) => `
-        <div class="cal-metric-line ${row.modifier ?? ''}">
-          <span class="cal-metric-label">${row.label}</span>
-          <strong class="cal-metric-value">${row.value}</strong>
-        </div>`
-      )
-      .join('');
+        : `${Math.round(totalWeightKg).toLocaleString('pt-BR')} kg`;
 
     return `
       <div
@@ -230,25 +170,83 @@ export class ItinerariesView {
         data-load-itinerary-id="${itinerary.id}"
         title="Clique para abrir este itinerário na Matriz"
       >
+        <div class="cal-card-head">
+          <span class="cal-card-day-num">${dayLabel}</span>
+          <div class="cal-day-header-actions">
+            <button
+              type="button"
+              class="cal-card-icon-btn is-view"
+              data-load-itinerary-id="${itinerary.id}"
+              title="Ver itinerário"
+              aria-label="Ver itinerário"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+                <circle cx="12" cy="12" r="3"></circle>
+              </svg>
+            </button>
+            <button
+              type="button"
+              class="cal-card-icon-btn is-del"
+              data-delete-itinerary-id="${itinerary.id}"
+              title="Excluir itinerário"
+              aria-label="Excluir itinerário"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="3 6 5 6 21 6"></polyline>
+                <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path>
+                <path d="M10 11v6"></path>
+                <path d="M14 11v6"></path>
+                <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"></path>
+              </svg>
+            </button>
+          </div>
+        </div>
+
         <div class="cal-card-rows">
-          ${linesHtml}
+          <div class="cal-icon-row">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="1" y="3" width="15" height="13"></rect>
+              <polygon points="16 8 20 8 23 11 23 16 16 16 16 8"></polygon>
+              <circle cx="5.5" cy="18.5" r="2.5"></circle>
+              <circle cx="18.5" cy="18.5" r="2.5"></circle>
+            </svg>
+            <span>${routeCount} ${routeCount === 1 ? 'carro' : 'carros'}</span>
+          </div>
+          <div class="cal-icon-row">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 9l2-5h14l2 5"></path>
+              <path d="M5 12v8h14v-8"></path>
+              <path d="M9 20v-5h6v5"></path>
+            </svg>
+            <span>${storeCount} ${storeCount === 1 ? 'loja' : 'lojas'}</span>
+          </div>
+          <div class="cal-icon-row">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="5" r="2.5"></circle>
+              <path d="M6.5 8h11l1.5 11H5L6.5 8z"></path>
+            </svg>
+            <span>${weightLabel}</span>
+          </div>
+          <div class="cal-icon-row">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="6" cy="19" r="3"></circle>
+              <path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"></path>
+              <circle cx="18" cy="5" r="3"></circle>
+            </svg>
+            <span>${totalKm} km</span>
+          </div>
+          <div class="cal-icon-row">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="9"></circle>
+              <path d="M14.5 9.5a2.5 2.5 0 0 0-2.5-1.5c-1.4 0-2.5.8-2.5 2s1.1 1.7 2.5 2 2.5.8 2.5 2-1.1 2-2.5 2a2.5 2.5 0 0 1-2.5-1.5"></path>
+              <line x1="12" y1="6.5" x2="12" y2="17.5"></line>
+            </svg>
+            <span>R$ ${totalDiesel}</span>
+          </div>
         </div>
       </div>
     `;
-  }
-
-  private computeItinerarySaving(itinerary: DailyItinerary): number {
-    let saving = 0;
-    for (const route of itinerary.routes) {
-      const trials = route.trials ?? [];
-      if (trials.length === 0) continue;
-      const worstCost = Math.max(
-        route.estimatedDieselCost,
-        ...trials.map((trial) => trial.estimatedDieselCost)
-      );
-      saving += Math.max(0, worstCost - route.estimatedDieselCost);
-    }
-    return saving;
   }
 
   private computeMonthSummary(): string {
