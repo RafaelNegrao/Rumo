@@ -123,6 +123,7 @@ export class NotificationView {
       });
 
     document.body.appendChild(banner);
+    this.positionNearAnchor(banner, '#save-itinerary-btn');
     this.activeBanner = banner;
     window.addEventListener('keydown', this.handleKeyDown);
   }
@@ -242,8 +243,30 @@ export class NotificationView {
       });
 
     document.body.appendChild(banner);
+    this.positionNearAnchor(banner, '#save-itinerary-btn');
     this.activeBanner = banner;
     window.addEventListener('keydown', this.handleKeyDown);
+  }
+
+  private positionNearAnchor(
+    banner: HTMLElement,
+    anchorSelector: string
+  ): void {
+    const anchor = document.querySelector<HTMLElement>(anchorSelector);
+    if (!anchor) return;
+
+    const rect = anchor.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) return;
+
+    banner.classList.add('is-anchored');
+    const bannerWidth = banner.offsetWidth || 360;
+    const left = Math.max(
+      12,
+      Math.min(rect.right - bannerWidth, window.innerWidth - bannerWidth - 12)
+    );
+    const top = Math.max(48, rect.bottom + 8);
+    banner.style.left = `${Math.round(left)}px`;
+    banner.style.top = `${Math.round(top)}px`;
   }
 
   private dismiss(immediate = false): void {

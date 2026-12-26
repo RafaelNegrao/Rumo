@@ -8,6 +8,12 @@ Aplicativo desktop para planejamento e otimização de rotas de entrega.
 
 Organize motoristas, lojas, capacidades de carga e janelas de recebimento em uma matriz visual com cálculo de trajeto, estimativa de diesel, mapa interativo e otimização assistida por IA.
 
+## Origem do projeto
+
+Este projeto nasceu em **2019**, desenvolvido inicialmente em **Python** para a **Itiban Pescados**, uma distribuidora de alimentos perecíveis localizada em São Paulo (capital). Na operação diária, o sistema apoiava a distribuição de cerca de **20 toneladas de peixe por dia** para aproximadamente **150 lojas** em São Paulo e arredores.
+
+Posteriormente, o aplicativo foi adaptado para **Tauri v2** (com Rust, TypeScript e SQLite local) e recebeu um **agente de IA** capaz de analisar distâncias reais, consumo de combustível, capacidade dos veículos, horários de recebimento das lojas e histórico dos motoristas para organizar e otimizar os itinerários automaticamente.
+
 ## Showcase
 
 <p align="center">

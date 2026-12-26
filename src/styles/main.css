@@ -8091,3 +8091,71 @@ body.is-chip-dragging {
     transform: scale(0.8);
   }
 }
+
+
+/* Top-Center Notifications & Anchored Save Confirmation Popover */
+.app-notification {
+  top: 50px;
+  left: 50%;
+  right: auto;
+  bottom: auto;
+  transform: translateX(-50%);
+  animation: app-notif-top-in 0.22s var(--ease-out-quint);
+}
+
+.app-notification.is-leaving {
+  animation: app-notif-top-out 0.16s var(--ease-out-quart) forwards;
+}
+
+.app-notification.is-anchored {
+  transform: none;
+  animation: app-notif-anchored-in 0.18s var(--ease-out-quint);
+}
+
+.app-notification.is-anchored.is-leaving {
+  animation: app-notif-anchored-out 0.15s var(--ease-out-quart) forwards;
+}
+
+@keyframes app-notif-top-in {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) translateY(-10px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0) scale(1);
+  }
+}
+
+@keyframes app-notif-top-out {
+  from {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(-50%) translateY(-8px) scale(0.97);
+  }
+}
+
+@keyframes app-notif-anchored-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes app-notif-anchored-out {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.98);
+  }
+}
