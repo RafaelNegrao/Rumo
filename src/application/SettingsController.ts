@@ -3,7 +3,7 @@ import { EventBus } from '../core/events/EventBus';
 import { IGeocoder } from '../domain/interfaces/IGeocoder';
 import { IKeyValueStore } from '../domain/interfaces/IKeyValueStore';
 import { IRepository } from '../domain/interfaces/IRepository';
-import { AppSettings } from '../domain/models/AppSettings';
+import { AiProviderType, AppSettings } from '../domain/models/AppSettings';
 import { Coordinate } from '../domain/models/Coordinate';
 import { OriginLocation } from '../domain/models/OriginLocation';
 import { Waypoint } from '../domain/models/Waypoint';
@@ -11,11 +11,18 @@ import { BrazilianAddressFormatter } from '../infrastructure/geocoding/Brazilian
 
 const DEFAULT_DEPARTURE_STATE_KEY = 'default-departure-time';
 const DEFAULT_MAP_CITY_STATE_KEY = 'default-map-city';
+const AI_PROVIDER_STATE_KEY = 'ai-provider-config';
 
 interface SavedMapCityState {
   city: string;
   lat: number;
   lng: number;
+}
+
+interface SavedAiConfigState {
+  provider: AiProviderType;
+  model: string;
+  apiKey: string;
 }
 
 interface HqPreviewSnapshot {
@@ -55,6 +62,14 @@ export class SettingsController {
       hydrated = hydrated.withDefaultMapCity(
         savedMapCity.city,
         new Coordinate(savedMapCity.lat, savedMapCity.lng)
+      );
+    }
+    const savedAi = this.stateStore.get<SavedAiConfigState>(AI_PROVIDER_STATE_KEY);
+    if (savedAi && savedAi.provider) {
+      hydrated = hydrated.withAiConfig(
+        savedAi.provider,
+        savedAi.model ?? '',
+        savedAi.apiKey ?? ''
       );
     }
     this.settings = hydrated;
@@ -105,6 +120,19 @@ export class SettingsController {
           defaultDepartureTime,
           defaultMapCity,
         });
+      }
+    );
+
+    this.eventBus.on(
+      'settings:ai-save-requested',
+      ({ aiProvider, aiModel, aiApiKey }) => {
+        this.settings = this.settings.withAiConfig(aiProvider, aiModel, aiApiKey);
+        this.stateStore.set<SavedAiConfigState>(AI_PROVIDER_STATE_KEY, {
+          provider: this.settings.aiProvider,
+          model: this.settings.aiModel,
+          apiKey: this.settings.aiApiKey,
+        });
+        this.eventBus.emit('settings:changed', { settings: this.settings });
       }
     );
 

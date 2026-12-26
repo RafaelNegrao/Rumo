@@ -1,6 +1,7 @@
 import 'maplibre-gl/dist/maplibre-gl.css';
 import './styles/main.css';
 
+import { AiChatController } from './application/AiChatController';
 import { DriverController } from './application/DriverController';
 import { RouteMatrixController } from './application/RouteMatrixController';
 import { SettingsController } from './application/SettingsController';
@@ -18,6 +19,8 @@ import {
   DriverRouteAssignmentProps,
 } from './domain/models/DriverRouteAssignment';
 import { Store, StoreProps } from './domain/models/Store';
+import { AiChatClient } from './infrastructure/ai/AiChatClient';
+import { AiFallbackChain } from './infrastructure/ai/AiFallbackChain';
 import { NominatimGeocoder } from './infrastructure/geocoding/NominatimGeocoder';
 import { GeminiRouteOptimizer } from './infrastructure/optimization/GeminiRouteOptimizer';
 import { TruckRouteOptimizer } from './infrastructure/optimization/TruckRouteOptimizer';
@@ -26,6 +29,7 @@ import { SqliteKeyValueStore } from './infrastructure/storage/SqliteKeyValueStor
 import { SqliteRepository } from './infrastructure/storage/SqliteRepository';
 import { SqliteStorageClient } from './infrastructure/storage/SqliteStorageClient';
 import { StoragePrefixMigrator } from './infrastructure/storage/StoragePrefixMigrator';
+import { AiChatView } from './presentation/AiChatView';
 import { DriversView } from './presentation/DriversView';
 import { HomeView } from './presentation/HomeView';
 import { ItinerariesView } from './presentation/ItinerariesView';
@@ -49,10 +53,17 @@ async function bootstrap(): Promise<void> {
   const fallbackOptimizer = new TruckRouteOptimizer();
   const geminiApiKey = import.meta.env.VITE_GEMINI_API_KEY ?? '';
   const geminiModel = import.meta.env.VITE_GEMINI_MODEL ?? 'gemini-3-flash-preview';
-  const optimizer = new GeminiRouteOptimizer(
+  const groqApiKey = import.meta.env.VITE_GROQ_API_KEY ?? '';
+  const groqModel = import.meta.env.VITE_GROQ_MODEL ?? 'openai/gpt-oss-120b';
+  const aiFallbackChain = new AiFallbackChain(
     geminiApiKey,
-    fallbackOptimizer,
-    geminiModel
+    groqApiKey,
+    geminiModel,
+    groqModel
+  );
+  const optimizer = new GeminiRouteOptimizer(
+    aiFallbackChain,
+    fallbackOptimizer
   );
   const routingProvider = new OsrmRoutingProvider();
   const geocoder = new NominatimGeocoder();
@@ -114,10 +125,14 @@ async function bootstrap(): Promise<void> {
     stateStore
   );
 
+  const chatClient = new AiChatClient(aiFallbackChain);
+  const chatController = new AiChatController(eventBus, chatClient);
+
   new TitlebarView('titlebar');
   new NotificationView(eventBus);
   new OptimizeModalView(eventBus);
   new NavigationRailView('nav-rail', eventBus);
+  new AiChatView('ai-chat-panel', eventBus);
   new HomeView('home-section', eventBus);
   new RouteMatrixView('routes-section', eventBus);
   new ItinerariesView('itineraries-section', eventBus);
@@ -130,6 +145,7 @@ async function bootstrap(): Promise<void> {
   storeController.initialize();
   driverController.initialize();
   matrixController.initialize();
+  chatController.initialize();
 }
 
 void bootstrap();

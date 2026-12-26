@@ -51,6 +51,11 @@ export class RouteMatrixView {
   private readonly thinkingTimers = new Map<string, number>();
   private readonly settledTimers = new Map<string, number>();
   private fleetThinkingTimer: number | null = null;
+  private liveMetricsTimer: number | null = null;
+  private readonly liveMetricsState = new Map<
+    string,
+    { km: number; cost: number; kg: number; capKg: number; plate: string }
+  >();
   private suppressNextFlip = false;
   private rows: ReadonlyArray<DriverRouteAssignment> = [];
   private activeRowId: string | null = null;
@@ -143,6 +148,9 @@ export class RouteMatrixView {
         const prevSignature = this.buildChipLayoutSignature(this.rows);
         const nextSignature = this.buildChipLayoutSignature(rows);
         const chipsLayoutChanged = prevSignature !== nextSignature;
+        const prevRowOrder = this.rows.map((row) => row.id).join(',');
+        const nextRowOrder = rows.map((row) => row.id).join(',');
+        const rowsLayoutChanged = prevRowOrder !== nextRowOrder;
         const previousRowIds = new Set(this.rows.map((row) => row.id));
         const replacesAllRows =
           this.rows.length > 0 &&
@@ -158,8 +166,8 @@ export class RouteMatrixView {
         );
         const isPureReorderOrRedistribution = prevTotalChips === nextTotalChips;
         const shouldAnimateFlip =
-          chipsLayoutChanged &&
-          isPureReorderOrRedistribution &&
+          (chipsLayoutChanged || rowsLayoutChanged) &&
+          justFinished.length === 0 &&
           !this.suppressNextFlip &&
           !replacesAllRows;
         this.suppressNextFlip = false;
@@ -177,10 +185,9 @@ export class RouteMatrixView {
         justFinished.forEach((id) => this.recentlySettledRowIds.add(id));
         justUpdatedMetrics.forEach((id) => this.recentlyUpdatedMetricRowIds.add(id));
 
-        const patched = this.tryPatchNonOptimizingRows(
-          prevOptimizing,
-          shouldAnimateFlip
-        );
+        const patched = isPureReorderOrRedistribution
+          ? this.tryPatchNonOptimizingRows(prevOptimizing, shouldAnimateFlip)
+          : false;
         if (!patched) {
           this.render(shouldAnimateFlip);
         }
@@ -304,8 +311,11 @@ export class RouteMatrixView {
       // Leave still-optimizing cards untouched in the DOM so their animations never reset
       if (stillOptimizing) continue;
 
+      const wasJustFinished =
+        prevOptimizing.has(row.id) && !this.optimizingRowIds.has(row.id);
       const existingBlock = existingBlocks[i];
-      const rowFlip = animateChips ? new ChipFlipAnimator() : null;
+      const rowFlip =
+        animateChips && !wasJustFinished ? new ChipFlipAnimator() : null;
       rowFlip?.capture(existingBlock);
 
       const template = document.createElement('template');
@@ -922,7 +932,6 @@ export class RouteMatrixView {
     const capacityKg = driver ? driver.truckProfile.getCapacityKg() : null;
     const isOverloaded = capacityKg !== null && totalWeightKg > capacityKg;
     const usageRatio = capacityKg && capacityKg > 0 ? totalWeightKg / capacityKg : 0;
-    const barPercent = Math.min(100, Math.round(usageRatio * 100));
     const barStateClass = isOverloaded
       ? 'is-overloaded'
       : usageRatio >= 0.85
@@ -950,23 +959,33 @@ export class RouteMatrixView {
       .join(' ');
 
     const statsHtml = statsLine
-      ? `<span class="${metricClasses}">${this.escapeHtml(statsLine)}</span>`
-      : hasStores
-        ? `<span class="driver-plate-tag is-metric-skeleton" aria-label="Calculando rota"></span>`
-        : '';
+      ? `<span class="${metricClasses}" data-live-metrics="${row.id}">${this.escapeHtml(statsLine)}</span>`
+      : isThinking
+        ? `<span class="${metricClasses}" data-live-metrics="${row.id}">${this.escapeHtml(
+            [driver?.plate ?? '', '0.0 km', 'R$ 0,00'].filter(Boolean).join(' · ')
+          )}</span>`
+        : hasStores
+          ? `<span class="driver-plate-tag is-metric-skeleton" aria-label="Calculando rota"></span>`
+          : '';
+
+    const showLiveCapacity = totalWeightKg > 0 || isThinking;
+    const effectiveCapKg = capacityKg ?? 2000;
+    const displayKg = totalWeightKg > 0 ? totalWeightKg : 0;
+    const displayPct = Math.round((displayKg / effectiveCapKg) * 100);
+    const displayBarPct = Math.min(100, displayPct);
 
     const matrixCapPillHtml =
-      this.layoutMode === 'rows' && totalWeightKg > 0
-        ? `<span class="matrix-cap-pill ${barStateClass}">${
-            capacityKg
-              ? `${Math.round(usageRatio * 100)}% · ${totalWeightKg} kg`
-              : `${totalWeightKg} kg`
+      this.layoutMode === 'rows' && showLiveCapacity
+        ? `<span class="matrix-cap-pill ${barStateClass}" data-live-cap-pill="${row.id}">${
+            capacityKg || isThinking
+              ? `${displayPct}% · ${displayKg} kg`
+              : `${displayKg} kg`
           }</span>`
         : '';
 
     const matrixCapBarHtml =
-      this.layoutMode === 'rows' && totalWeightKg > 0 && capacityKg
-        ? `<span class="matrix-cap-bar ${barStateClass}"><i style="width:${barPercent}%"></i></span>`
+      this.layoutMode === 'rows' && showLiveCapacity && (capacityKg || isThinking)
+        ? `<span class="matrix-cap-bar ${barStateClass}"><i data-live-cap-bar="${row.id}" style="width:${displayBarPct}%"></i></span>`
         : '';
 
     const capacityHtml =
@@ -974,12 +993,12 @@ export class RouteMatrixView {
         ? matrixCapPillHtml || matrixCapBarHtml
           ? `<div class="matrix-meta-right">${matrixCapBarHtml}${matrixCapPillHtml}</div>`
           : ''
-        : totalWeightKg > 0
+        : showLiveCapacity
           ? `<div class="driver-capacity ${barStateClass}">
-            ${capacityKg
-              ? `<span class="capacity-track"><i style="width:${barPercent}%"></i></span>
-                   <span class="capacity-text">${totalWeightKg} / ${capacityKg} kg</span>`
-              : `<span class="capacity-text">${totalWeightKg} kg</span>`
+            ${capacityKg || isThinking
+              ? `<span class="capacity-track"><i data-live-cap-bar="${row.id}" style="width:${displayBarPct}%"></i></span>
+                   <span class="capacity-text" data-live-cap-pill="${row.id}">${displayKg} / ${effectiveCapKg} kg</span>`
+              : `<span class="capacity-text" data-live-cap-pill="${row.id}">${displayKg} kg</span>`
             }
           </div>`
           : '';
@@ -1053,19 +1072,9 @@ export class RouteMatrixView {
       .join('');
 
     const actionButtons = isThinking
-      ? `<span class="row-thinking-badge" title="IA otimizando esta rota...">
-          <svg class="ai-sparkle-breathe" width="14" height="14" viewBox="0 0 24 24" fill="none">
-            <path d="M12 2L14.4 9.6L22 12L14.4 14.4L12 22L9.6 14.4L2 12L9.6 9.6L12 2Z" fill="url(#aiGrad-${row.id})" />
-            <defs>
-              <linearGradient id="aiGrad-${row.id}" x1="2" y1="2" x2="22" y2="22" gradientUnits="userSpaceOnUse">
-                <stop stop-color="#1e2f24" />
-                <stop offset="0.5" stop-color="#2d5a40" />
-                <stop offset="1" stop-color="#34d399" />
-              </linearGradient>
-            </defs>
-          </svg>
-          <span class="ai-shimmer-text">Otimizando</span>
-          <span class="ai-wave-dots"><i></i><i></i><i></i></span>
+      ? `<span class="row-thinking-badge is-style-07" title="IA otimizando esta rota...">
+          <span class="ai-eq-bars" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+          <span>Otimizando</span>
         </span>`
       : `<button
           type="button"
@@ -2083,6 +2092,8 @@ export class RouteMatrixView {
   }
 
   private syncThinkingSimulations(): void {
+    this.syncLiveMetricsTicker();
+
     const isFleetSimulation =
       this.redistributeAcrossDrivers && this.optimizingRowIds.size >= 2;
 
@@ -2093,8 +2104,8 @@ export class RouteMatrixView {
       if (this.fleetThinkingTimer === null) {
         this.fleetThinkingTimer = window.setInterval(() => {
           this.animateCrossDriverTransfer();
-        }, 720);
-        window.setTimeout(() => this.animateCrossDriverTransfer(), 140);
+        }, 520);
+        this.animateCrossDriverTransfer();
       }
       return;
     }
@@ -2116,10 +2127,118 @@ export class RouteMatrixView {
 
       const timerId = window.setInterval(() => {
         this.animateCandidateRouteSwap(rowId);
-      }, 620);
+      }, 480);
 
       this.thinkingTimers.set(rowId, timerId);
-      window.setTimeout(() => this.animateCandidateRouteSwap(rowId), 120);
+      this.animateCandidateRouteSwap(rowId);
+    });
+  }
+
+  private syncLiveMetricsTicker(): void {
+    if (this.optimizingRowIds.size === 0) {
+      if (this.liveMetricsTimer !== null) {
+        window.clearInterval(this.liveMetricsTimer);
+        this.liveMetricsTimer = null;
+      }
+      this.liveMetricsState.clear();
+      return;
+    }
+
+    this.liveMetricsState.forEach((_, rowId) => {
+      if (!this.optimizingRowIds.has(rowId)) {
+        this.liveMetricsState.delete(rowId);
+      }
+    });
+
+    this.optimizingRowIds.forEach((rowId) => {
+      if (this.liveMetricsState.has(rowId)) return;
+      const row = this.rows.find((r) => r.id === rowId);
+      const driver = row?.driverId
+        ? this.drivers.find((d) => d.id === row.driverId)
+        : undefined;
+      const metrics = this.rowMetrics[rowId];
+      const capKg = driver?.truckProfile.getCapacityKg() ?? 2000;
+      const baseKg = row ? row.getTotalWeightKg() : 0;
+      const seedKg =
+        baseKg > 0 ? baseKg : Math.round(capKg * (0.42 + Math.random() * 0.36));
+      const seedKm =
+        metrics && metrics.totalDistanceKm > 0
+          ? metrics.totalDistanceKm
+          : 48 + Math.random() * 140;
+      const seedCost =
+        metrics && metrics.estimatedDieselCost > 0
+          ? metrics.estimatedDieselCost
+          : seedKm * 0.92;
+      this.liveMetricsState.set(rowId, {
+        km: seedKm,
+        cost: seedCost,
+        kg: seedKg,
+        capKg,
+        plate: driver?.plate ?? '',
+      });
+    });
+
+    if (this.liveMetricsTimer === null) {
+      this.tickLiveMetrics();
+      this.liveMetricsTimer = window.setInterval(() => {
+        this.tickLiveMetrics();
+      }, 180);
+    }
+  }
+
+  private tickLiveMetrics(): void {
+    this.optimizingRowIds.forEach((rowId) => {
+      const state = this.liveMetricsState.get(rowId);
+      if (!state) return;
+
+      const row = this.rows.find((r) => r.id === rowId);
+      const realKg = row ? row.getTotalWeightKg() : 0;
+      const kmDelta = (Math.random() - 0.52) * Math.max(4.5, state.km * 0.08);
+      state.km = Math.max(12, state.km + kmDelta);
+      state.cost = Math.max(10, state.km * (0.84 + Math.random() * 0.16));
+
+      if (realKg > 0) {
+        const kgJitter = Math.round((Math.random() - 0.5) * Math.max(40, realKg * 0.08));
+        state.kg = Math.max(80, Math.min(state.capKg, realKg + kgJitter));
+      } else {
+        const kgDelta = Math.round((Math.random() - 0.48) * 140);
+        state.kg = Math.max(
+          Math.round(state.capKg * 0.25),
+          Math.min(Math.round(state.capKg * 0.96), state.kg + kgDelta)
+        );
+      }
+
+      const pct = Math.round((state.kg / state.capKg) * 100);
+      const barPct = Math.min(100, pct);
+
+      const metricsEl = this.container.querySelector<HTMLElement>(
+        `[data-live-metrics="${rowId}"]`
+      );
+      if (metricsEl) {
+        const parts = [
+          state.plate,
+          `${state.km.toFixed(1)} km`,
+          `R$ ${state.cost.toFixed(2).replace('.', ',')}`,
+        ].filter(Boolean);
+        metricsEl.textContent = parts.join(' · ');
+      }
+
+      const barEl = this.container.querySelector<HTMLElement>(
+        `[data-live-cap-bar="${rowId}"]`
+      );
+      if (barEl) {
+        barEl.style.width = `${barPct}%`;
+      }
+
+      const pillEl = this.container.querySelector<HTMLElement>(
+        `[data-live-cap-pill="${rowId}"]`
+      );
+      if (pillEl) {
+        pillEl.textContent =
+          this.layoutMode === 'rows'
+            ? `${pct}% · ${state.kg} kg`
+            : `${state.kg} / ${state.capKg} kg`;
+      }
     });
   }
 
@@ -2134,58 +2253,25 @@ export class RouteMatrixView {
           `.chips-track[data-drop-row="${rowId}"]`
         )
       )
-      .filter((track): track is HTMLElement => Boolean(track));
+      .filter(
+        (track): track is HTMLElement =>
+          track !== null && track.querySelectorAll('.store-chip').length > 0
+      );
 
-    const donorTracks = activeTracks.filter(
-      (track) => track.querySelectorAll('.store-chip').length > 0
-    );
-    if (donorTracks.length === 0 || activeTracks.length < 2) return;
+    if (activeTracks.length < 2) return;
 
-    const sourceTrack =
-      donorTracks[Math.floor(Math.random() * donorTracks.length)];
-    const targetCandidates = activeTracks.filter((t) => t !== sourceTrack);
-    const targetTrack =
-      targetCandidates[Math.floor(Math.random() * targetCandidates.length)];
+    const trackA = activeTracks[Math.floor(Math.random() * activeTracks.length)];
+    const otherTracks = activeTracks.filter((t) => t !== trackA);
+    const trackB = otherTracks[Math.floor(Math.random() * otherTracks.length)];
 
-    const sourceChips = Array.from(
-      sourceTrack.querySelectorAll<HTMLElement>('.store-chip')
-    );
-    if (sourceChips.length === 0) return;
+    const chipsA = Array.from(trackA.querySelectorAll<HTMLElement>('.store-chip'));
+    const chipsB = Array.from(trackB.querySelectorAll<HTMLElement>('.store-chip'));
+    if (chipsA.length === 0 || chipsB.length === 0) return;
 
-    const movingChip =
-      sourceChips[Math.floor(Math.random() * sourceChips.length)];
-    const targetChips = Array.from(
-      targetTrack.querySelectorAll<HTMLElement>('.store-chip')
-    );
-    const insertBeforeEl =
-      targetChips.length > 0
-        ? targetChips[Math.floor(Math.random() * targetChips.length)]
-        : targetTrack.querySelector<HTMLElement>('.add-chip-btn');
+    const chipA = chipsA[Math.floor(Math.random() * chipsA.length)];
+    const chipB = chipsB[Math.floor(Math.random() * chipsB.length)];
 
-    const fleetFlip = new ChipFlipAnimator();
-    fleetFlip.capture(this.container);
-
-    if (insertBeforeEl) {
-      targetTrack.insertBefore(movingChip, insertBeforeEl);
-    } else {
-      targetTrack.appendChild(movingChip);
-    }
-
-    this.container
-      .querySelectorAll<HTMLElement>('.store-chip.is-ai-testing')
-      .forEach((chip) => chip.classList.remove('is-ai-testing'));
-    movingChip.classList.add('is-ai-testing');
-
-    [sourceTrack, targetTrack].forEach((track) => {
-      track
-        .querySelectorAll<HTMLElement>('.store-chip')
-        .forEach((chip, idx) => {
-          const numEl = chip.querySelector('.chip-num');
-          if (numEl) numEl.textContent = String(idx + 1);
-        });
-    });
-
-    fleetFlip.play(this.container, 500);
+    this.swapChipContentsWithSlotRoll(chipA, chipB);
   }
 
   private animateCandidateRouteSwap(rowId: string): void {
@@ -2205,29 +2291,38 @@ export class RouteMatrixView {
       secondIndex = (firstIndex + 1) % chips.length;
     }
 
-    const aIdx = Math.min(firstIndex, secondIndex);
-    const bIdx = Math.max(firstIndex, secondIndex);
-    const chipA = chips[aIdx];
-    const chipB = chips[bIdx];
+    this.swapChipContentsWithSlotRoll(chips[firstIndex], chips[secondIndex]);
+  }
 
-    const rowFlip = new ChipFlipAnimator();
-    rowFlip.capture(track);
+  private swapChipContentsWithSlotRoll(
+    chipA: HTMLElement,
+    chipB: HTMLElement
+  ): void {
+    if (
+      chipA.classList.contains('is-slot-rolling') ||
+      chipB.classList.contains('is-slot-rolling')
+    ) {
+      return;
+    }
 
-    const nextOfB = chipB.nextElementSibling;
-    track.insertBefore(chipB, chipA);
-    track.insertBefore(chipA, nextOfB);
+    const labelA = chipA.querySelector('.chip-label')?.textContent ?? '';
+    const labelB = chipB.querySelector('.chip-label')?.textContent ?? '';
+    const barA = chipA.querySelector<HTMLElement>('.chip-weight-track i')?.style.width ?? '';
+    const barB = chipB.querySelector<HTMLElement>('.chip-weight-track i')?.style.width ?? '';
 
-    const updatedChips = Array.from(track.querySelectorAll<HTMLElement>('.store-chip'));
-    updatedChips.forEach((chip, idx) => {
-      const numEl = chip.querySelector('.chip-num');
-      if (numEl) numEl.textContent = String(idx + 1);
-      chip.classList.remove('is-ai-testing');
-    });
+    ChipFlipAnimator.rollChipInPlace(chipA, () => {
+      const lbl = chipA.querySelector('.chip-label');
+      if (lbl) lbl.textContent = labelB;
+      const bar = chipA.querySelector<HTMLElement>('.chip-weight-track i');
+      if (bar && barB) bar.style.width = barB;
+    }, 0);
 
-    chipA.classList.add('is-ai-testing');
-    chipB.classList.add('is-ai-testing');
-
-    rowFlip.play(track, 420);
+    ChipFlipAnimator.rollChipInPlace(chipB, () => {
+      const lbl = chipB.querySelector('.chip-label');
+      if (lbl) lbl.textContent = labelA;
+      const bar = chipB.querySelector<HTMLElement>('.chip-weight-track i');
+      if (bar && barA) bar.style.width = barA;
+    }, 35);
   }
 
   private renderComparisonMatrix(

@@ -2,8 +2,20 @@ import {
   AppEvents,
   DailyOrderItem,
   OptimizationPriority,
+  ThinkingEffortLevel,
 } from '../core/events/AppEvents';
 import { EventBus } from '../core/events/EventBus';
+
+const THINKING_LEVEL_META: Record<
+  ThinkingEffortLevel,
+  { label: string; hint: string }
+> = {
+  1: { label: 'Rápido', hint: 'Resposta imediata com 1 ciclo de refinamento' },
+  2: { label: 'Leve', hint: 'Equilíbrio ágil com 2 ciclos de otimização' },
+  3: { label: 'Balanceado', hint: 'Padrão · 3 ciclos + raciocínio médio da IA' },
+  4: { label: 'Profundo', hint: '5 ciclos + análise estendida de rotas' },
+  5: { label: 'Máximo', hint: '8 ciclos + raciocínio máximo da IA (8.192 tokens)' },
+};
 
 const PRIORITY_OPTIONS: ReadonlyArray<{
   value: OptimizationPriority;
@@ -20,7 +32,9 @@ export class OptimizeModalView {
   private popoverEl: HTMLElement | null = null;
   private redistributeAcrossDrivers = false;
   private optimizationPriority: OptimizationPriority = 'balanced';
+  private thinkingEffort: ThinkingEffortLevel = 3;
   private respectReceivingHours = true;
+  private keepSameRegion = true;
   private dailyOrders: ReadonlyArray<DailyOrderItem> = [];
   private selectedDate = new Date().toISOString().slice(0, 10);
   private defaultVehicleCapacityKg = 2000;
@@ -72,7 +86,9 @@ export class OptimizeModalView {
         rows,
         redistributeAcrossDrivers,
         optimizationPriority,
+        thinkingEffort,
         respectReceivingHours,
+        keepSameRegion,
         optimizingRowIds,
       }) => {
         const hasDefinedMatrix =
@@ -86,7 +102,9 @@ export class OptimizeModalView {
         }
         this.redistributeAcrossDrivers = redistributeAcrossDrivers;
         this.optimizationPriority = optimizationPriority;
+        this.thinkingEffort = thinkingEffort;
         this.respectReceivingHours = respectReceivingHours;
+        this.keepSameRegion = keepSameRegion;
         this.isOptimizing = optimizingRowIds.length > 0;
         if (this.popoverEl) {
           this.renderContent();
@@ -244,27 +262,76 @@ export class OptimizeModalView {
           </div>
         </div>
 
-        <label class="optimize-popover-field" for="modal-priority-select">
-          <span class="optimize-popover-label">Critério principal</span>
-          <select id="modal-priority-select" class="toolbar-priority-select optimize-popover-select">
-            ${priorityOptionsHtml}
-          </select>
-        </label>
-
-        <label class="optimize-toggle-row" for="modal-respect-hours-toggle">
-          <div class="optimize-toggle-copy">
-            <strong>Verificar horário das lojas</strong>
-            <span>Evita chegada antes da abertura de recebimento</span>
+        <div class="optimize-criteria-card">
+          <div class="optimize-criteria-header">
+            <span class="optimize-popover-label">Critérios de otimização</span>
+            <span class="optimize-criteria-scope">Aplicado a todas as ações</span>
           </div>
-          <span class="optimize-switch">
+
+          <label class="optimize-popover-field" for="modal-priority-select">
+            <span class="optimize-sub-label">Prioridade</span>
+            <select id="modal-priority-select" class="toolbar-priority-select optimize-popover-select">
+              ${priorityOptionsHtml}
+            </select>
+          </label>
+
+          <div class="optimize-thinking-box">
+            <div class="optimize-thinking-head">
+              <label class="optimize-sub-label" for="modal-thinking-slider">Nível de pensamento</label>
+              <span id="modal-thinking-pill" class="optimize-thinking-pill">
+                ${this.thinkingEffort}/5 · ${THINKING_LEVEL_META[this.thinkingEffort].label}
+              </span>
+            </div>
             <input
-              id="modal-respect-hours-toggle"
-              type="checkbox"
-              ${this.respectReceivingHours ? 'checked' : ''}
+              id="modal-thinking-slider"
+              class="optimize-thinking-slider"
+              type="range"
+              min="1"
+              max="5"
+              step="1"
+              value="${this.thinkingEffort}"
+              style="--slider-pct: ${((this.thinkingEffort - 1) / 4) * 100}%"
             />
-            <span class="optimize-switch-track"></span>
-          </span>
-        </label>
+            <div class="optimize-thinking-ticks" aria-hidden="true">
+              <span>Rápido</span>
+              <span>Balanceado</span>
+              <span>Máximo</span>
+            </div>
+            <span id="modal-thinking-hint" class="optimize-thinking-hint">
+              ${THINKING_LEVEL_META[this.thinkingEffort].hint}
+            </span>
+          </div>
+
+          <label class="optimize-toggle-row" for="modal-respect-hours-toggle">
+            <div class="optimize-toggle-copy">
+              <strong>Respeitar horário das lojas</strong>
+              <span>Atende primeiro quem abre mais cedo e evita espera</span>
+            </div>
+            <span class="optimize-switch">
+              <input
+                id="modal-respect-hours-toggle"
+                type="checkbox"
+                ${this.respectReceivingHours ? 'checked' : ''}
+              />
+              <span class="optimize-switch-track"></span>
+            </span>
+          </label>
+
+          <label class="optimize-toggle-row" for="modal-keep-region-toggle">
+            <div class="optimize-toggle-copy">
+              <strong>Manter na mesma região</strong>
+              <span>Agrupa por corredor e evita cruzar regiões opostas</span>
+            </div>
+            <span class="optimize-switch">
+              <input
+                id="modal-keep-region-toggle"
+                type="checkbox"
+                ${this.keepSameRegion ? 'checked' : ''}
+              />
+              <span class="optimize-switch-track"></span>
+            </span>
+          </label>
+        </div>
 
         <div class="optimize-popover-divider"></div>
 
@@ -370,12 +437,56 @@ export class OptimizeModalView {
       });
 
     this.popoverEl
+      .querySelector<HTMLInputElement>('#modal-thinking-slider')
+      ?.addEventListener('input', (event) => {
+        const slider = event.currentTarget as HTMLInputElement;
+        const level = Math.max(
+          1,
+          Math.min(5, Math.round(slider.valueAsNumber || 3))
+        ) as ThinkingEffortLevel;
+        this.thinkingEffort = level;
+        slider.style.setProperty('--slider-pct', `${((level - 1) / 4) * 100}%`);
+        const pill = this.popoverEl?.querySelector('#modal-thinking-pill');
+        if (pill) {
+          pill.textContent = `${level}/5 · ${THINKING_LEVEL_META[level].label}`;
+        }
+        const hint = this.popoverEl?.querySelector('#modal-thinking-hint');
+        if (hint) {
+          hint.textContent = THINKING_LEVEL_META[level].hint;
+        }
+      });
+
+    this.popoverEl
+      .querySelector<HTMLInputElement>('#modal-thinking-slider')
+      ?.addEventListener('change', (event) => {
+        const slider = event.currentTarget as HTMLInputElement;
+        const level = Math.max(
+          1,
+          Math.min(5, Math.round(slider.valueAsNumber || 3))
+        ) as ThinkingEffortLevel;
+        this.thinkingEffort = level;
+        this.eventBus.emit('matrix:thinking-effort-changed', {
+          thinkingEffort: level,
+        });
+      });
+
+    this.popoverEl
       .querySelector<HTMLInputElement>('#modal-respect-hours-toggle')
       ?.addEventListener('change', (event) => {
         const checked = (event.currentTarget as HTMLInputElement).checked;
         this.respectReceivingHours = checked;
         this.eventBus.emit('matrix:respect-receiving-hours-changed', {
           respectReceivingHours: checked,
+        });
+      });
+
+    this.popoverEl
+      .querySelector<HTMLInputElement>('#modal-keep-region-toggle')
+      ?.addEventListener('change', (event) => {
+        const checked = (event.currentTarget as HTMLInputElement).checked;
+        this.keepSameRegion = checked;
+        this.eventBus.emit('matrix:keep-same-region-changed', {
+          keepSameRegion: checked,
         });
       });
 

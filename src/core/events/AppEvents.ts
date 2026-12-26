@@ -1,4 +1,4 @@
-import { AppSettings } from '../../domain/models/AppSettings';
+import { AiProviderType, AppSettings } from '../../domain/models/AppSettings';
 import { Coordinate } from '../../domain/models/Coordinate';
 import { GeocodingSuggestion } from '../../domain/interfaces/IGeocoder';
 import { DailyItinerary } from '../../domain/models/DailyItinerary';
@@ -64,6 +64,8 @@ export type OptimizationPriority =
   | 'fewest-lights'
   | 'fastest';
 
+export type ThinkingEffortLevel = 1 | 2 | 3 | 4 | 5;
+
 export interface DailyOrderItem {
   storeId: string;
   weightKg: number;
@@ -86,6 +88,7 @@ export interface RouteTrialEntry {
   totalDistanceKm: number;
   estimatedDurationMinutes: number;
   totalWaitMinutes?: number;
+  openingInversionMinutes?: number;
   estimatedDieselCost: number;
   estimatedTrafficLights: number;
   estimatedFinishTime: string;
@@ -98,6 +101,7 @@ export interface RowRouteMetrics {
   totalDistanceKm: number;
   estimatedDurationMinutes: number;
   totalWaitMinutes?: number;
+  openingInversionMinutes?: number;
   estimatedDieselCost: number;
   estimatedTrafficLights: number;
   previousDistanceKm?: number;
@@ -110,9 +114,35 @@ export interface RowRouteMetrics {
   stopSchedule: StopScheduleItem[];
 }
 
+export interface AiChatActionLog {
+  type: string;
+  summary: string;
+  ok: boolean;
+}
+
+export interface AiChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  timestamp: string;
+  providerLabel?: string;
+  actions?: ReadonlyArray<AiChatActionLog>;
+  isError?: boolean;
+}
+
 export interface AppEvents {
   [key: string]: unknown;
   'nav:tab-changed': { tab: NavigationTab };
+  'chat:toggle-requested': void;
+  'chat:close-requested': void;
+  'chat:visibility-changed': { isOpen: boolean };
+  'chat:send-requested': { text: string };
+  'chat:clear-requested': void;
+  'chat:state-changed': {
+    messages: ReadonlyArray<AiChatMessage>;
+    isSending: boolean;
+    providerLabel: string;
+  };
   'map:clicked': { coordinate: Coordinate };
   'map:close-requested': void;
   'map:layers-changed': { layers: MapLayerOptions };
@@ -135,7 +165,9 @@ export interface AppEvents {
   'optimize:modal-open-requested': void;
   'matrix:optimize-mode-changed': { redistributeAcrossDrivers: boolean };
   'matrix:optimization-priority-changed': { priority: OptimizationPriority };
+  'matrix:thinking-effort-changed': { thinkingEffort: ThinkingEffortLevel };
   'matrix:respect-receiving-hours-changed': { respectReceivingHours: boolean };
+  'matrix:keep-same-region-changed': { keepSameRegion: boolean };
   'matrix:endpoints-changed': { startId: string; endId: string };
   'matrix:row-selected': { rowId: string };
   'matrix:row-driver-changed': { rowId: string; driverId: string | null };
@@ -197,7 +229,9 @@ export interface AppEvents {
     globalEndId: string;
     redistributeAcrossDrivers: boolean;
     optimizationPriority: OptimizationPriority;
+    thinkingEffort: ThinkingEffortLevel;
     respectReceivingHours: boolean;
+    keepSameRegion: boolean;
     isDirty: boolean;
   };
   'matrix:date-change-requested': { targetDate: string; currentDate: string };
@@ -332,6 +366,11 @@ export interface AppEvents {
     defaultVehicleCapacityKg: number;
     defaultDepartureTime: string;
     defaultMapCity: string;
+  };
+  'settings:ai-save-requested': {
+    aiProvider: AiProviderType;
+    aiModel: string;
+    aiApiKey: string;
   };
   'settings:changed': { settings: AppSettings };
   'app:error': { message: string };

@@ -177,8 +177,22 @@ export class PairwiseMatrixRouteSolver {
           const waitMin =
             opensAt !== null && arriveMin < opensAt ? opensAt - arriveMin : 0;
 
+          let inversionMinutes = 0;
+          if (opensAt !== null) {
+            for (let prev = 0; prev < n; prev += 1) {
+              if ((mask & (1 << prev)) === 0) continue;
+              const prevOpens = input.stopReceivingMinutes[prev];
+              if (prevOpens !== null && prevOpens > opensAt) {
+                inversionMinutes += prevOpens - opensAt;
+              }
+            }
+          }
+
           const candidateCost =
-            currentCost + legCost + this.computeWaitPenalty(waitMin, priority);
+            currentCost +
+            legCost +
+            this.computeWaitPenalty(waitMin, priority) +
+            this.computeOpeningInversionPenalty(inversionMinutes, priority);
 
           if (candidateCost < dp[toCell]) {
             dp[toCell] = candidateCost;
@@ -410,7 +424,8 @@ export class PairwiseMatrixRouteSolver {
     let currentMinutes = input.departureMinutes;
     let prevMatrixIdx = originIdx;
 
-    for (const stopIdx of order) {
+    for (let pos = 0; pos < order.length; pos += 1) {
+      const stopIdx = order[pos];
       const currMatrixIdx = toMatrixIdx(stopIdx);
       if (prevMatrixIdx >= 0) {
         totalCost += this.computeEdgeCost(
@@ -429,7 +444,19 @@ export class PairwiseMatrixRouteSolver {
           ? opensAt - currentMinutes
           : 0;
 
-      totalCost += this.computeWaitPenalty(waitMin, priority);
+      let inversionMinutes = 0;
+      if (opensAt !== null) {
+        for (let prevPos = 0; prevPos < pos; prevPos += 1) {
+          const prevOpens = input.stopReceivingMinutes[order[prevPos]];
+          if (prevOpens !== null && prevOpens > opensAt) {
+            inversionMinutes += prevOpens - opensAt;
+          }
+        }
+      }
+
+      totalCost +=
+        this.computeWaitPenalty(waitMin, priority) +
+        this.computeOpeningInversionPenalty(inversionMinutes, priority);
       currentMinutes += waitMin + input.unloadingMinutesPerStore;
       prevMatrixIdx = currMatrixIdx;
     }
@@ -496,6 +523,26 @@ export class PairwiseMatrixRouteSolver {
         return waitMinutes * 0.35;
       default:
         return waitMinutes * 0.6;
+    }
+  }
+
+  private computeOpeningInversionPenalty(
+    inversionMinutes: number,
+    priority: OptimizationPriority
+  ): number {
+    if (inversionMinutes <= 0) return 0;
+    switch (priority) {
+      case 'shortest':
+        return inversionMinutes * 0.18;
+      case 'cheapest':
+        return inversionMinutes * 0.22;
+      case 'fewest-lights':
+        return inversionMinutes * 0.25;
+      case 'fastest':
+        return inversionMinutes * 0.3;
+      case 'balanced':
+      default:
+        return inversionMinutes * 0.28;
     }
   }
 }

@@ -139,6 +139,16 @@ export class MapView {
       }
     });
 
+    this.map.on('zoom', () => {
+      this.syncZoomLabelVisibility();
+    });
+
+    this.map.on('zoomend', () => {
+      this.syncZoomLabelVisibility();
+    });
+
+    this.syncZoomLabelVisibility();
+
     this.map.on('click', (event) => {
       const coordinate = new Coordinate(event.lngLat.lat, event.lngLat.lng);
       this.suppressNextSinglePinFly = true;
@@ -413,13 +423,23 @@ export class MapView {
     this.markers.forEach((marker) => marker.remove());
     this.markers = waypoints.map((waypoint, index) => {
       const element = this.createMarkerElement(waypoint, index);
-      const isDraggable = waypoint.id === 'store-preview';
-      if (isDraggable) {
+      const isDraggablePin = waypoint.id === 'store-preview';
+      const isMapToMatrixStore =
+        waypoint.role === 'stop' && waypoint.id !== 'store-preview';
+
+      if (isDraggablePin) {
         element.classList.add('is-draggable-pin');
         element.title = 'Arraste para ajustar o endereço exato';
+      } else if (isMapToMatrixStore) {
+        element.classList.add('is-map-store-draggable');
+        element.title = `${waypoint.label} — Arraste para um motorista na tabela/cards`;
+        this.bindMapStoreDragToMatrix(element, waypoint);
       }
 
-      const marker = new maplibregl.Marker({ element, draggable: isDraggable })
+      const marker = new maplibregl.Marker({
+        element,
+        draggable: isDraggablePin,
+      })
         .setLngLat(waypoint.coordinate.toLngLat())
         .setPopup(
           new maplibregl.Popup({ offset: 20, maxWidth: '260px' }).setHTML(
@@ -428,7 +448,7 @@ export class MapView {
         )
         .addTo(this.map);
 
-      if (isDraggable) {
+      if (isDraggablePin) {
         marker.on('dragstart', () => {
           element.classList.add('is-pin-dragging');
         });
@@ -443,6 +463,171 @@ export class MapView {
       }
 
       return marker;
+    });
+
+    this.syncZoomLabelVisibility();
+  }
+
+  private syncZoomLabelVisibility(): void {
+    const container = this.map.getContainer();
+    const shouldShow = this.map.getZoom() >= 11.2;
+    container.classList.toggle('is-zoom-labels-visible', shouldShow);
+  }
+
+  private bindMapStoreDragToMatrix(
+    element: HTMLDivElement,
+    waypoint: Waypoint
+  ): void {
+    const storeId = waypoint.id.split('::')[0];
+    let suppressClick = false;
+
+    element.addEventListener(
+      'click',
+      (event) => {
+        if (!suppressClick) return;
+        event.preventDefault();
+        event.stopPropagation();
+      },
+      true
+    );
+
+    element.addEventListener('mousedown', (event) => {
+      if (event.button !== 0) return;
+      event.stopPropagation();
+      event.preventDefault();
+    });
+
+    element.addEventListener('pointerdown', (downEvent) => {
+      if (downEvent.button !== 0) return;
+      downEvent.stopPropagation();
+      downEvent.preventDefault();
+      this.map.dragPan.disable();
+
+      const startX = downEvent.clientX;
+      const startY = downEvent.clientY;
+      let isDragging = false;
+      let ghostEl: HTMLDivElement | null = null;
+      let activeDropCellEl: HTMLElement | null = null;
+
+      const clearHighlight = (): void => {
+        if (activeDropCellEl) {
+          activeDropCellEl.classList.remove('is-map-drop-cell');
+          activeDropCellEl = null;
+        }
+      };
+
+      const findDropTarget = (
+        x: number,
+        y: number
+      ): {
+        highlightEl: HTMLElement;
+        rowId: string;
+        insertIndex: number;
+      } | null => {
+        const els = document.elementsFromPoint(x, y);
+        const rowBlock = els.find((el): el is HTMLElement =>
+          el instanceof HTMLElement && Boolean(el.dataset.rowBlock)
+        );
+        if (!rowBlock || !rowBlock.dataset.rowBlock) return null;
+
+        const rowId = rowBlock.dataset.rowBlock;
+        const chipEl = els.find((el): el is HTMLElement =>
+          el instanceof HTMLElement &&
+          el.classList.contains('store-chip') &&
+          el.dataset.chipRow === rowId
+        );
+
+        if (chipEl && chipEl.dataset.chipIndex !== undefined) {
+          const rect = chipEl.getBoundingClientRect();
+          const idx = Number(chipEl.dataset.chipIndex);
+          const after = x > rect.left + rect.width / 2 ? 1 : 0;
+          return { highlightEl: chipEl, rowId, insertIndex: idx + after };
+        }
+
+        const existingChips = rowBlock.querySelectorAll('.store-chip').length;
+        const emptyCellEl = els.find((el): el is HTMLElement =>
+          el instanceof HTMLElement &&
+          (el.classList.contains('add-chip-btn') ||
+            el.classList.contains('matrix-empty-cell'))
+        );
+        const addBtnEl = rowBlock.querySelector<HTMLElement>('.add-chip-btn');
+        const highlightEl = emptyCellEl ?? addBtnEl ?? rowBlock;
+        return { highlightEl, rowId, insertIndex: existingChips };
+      };
+
+      const onPointerMove = (moveEvent: PointerEvent): void => {
+        const dx = moveEvent.clientX - startX;
+        const dy = moveEvent.clientY - startY;
+
+        if (!isDragging) {
+          if (Math.hypot(dx, dy) < 6) return;
+          isDragging = true;
+          suppressClick = true;
+          document.body.classList.add('is-dragging-from-map');
+
+          ghostEl = document.createElement('div');
+          ghostEl.className = 'map-store-drag-ghost';
+          ghostEl.innerHTML = `
+            <span class="map-store-drag-dot"></span>
+            <span>${this.escapeHtml(waypoint.label)}</span>
+          `;
+          document.body.appendChild(ghostEl);
+        }
+
+        if (ghostEl) {
+          ghostEl.style.transform = `translate3d(${moveEvent.clientX + 12}px, ${moveEvent.clientY - 16}px, 0)`;
+        }
+
+        const target = findDropTarget(moveEvent.clientX, moveEvent.clientY);
+        if (target?.highlightEl !== activeDropCellEl) {
+          clearHighlight();
+          if (target) {
+            activeDropCellEl = target.highlightEl;
+            activeDropCellEl.classList.add('is-map-drop-cell');
+          }
+        }
+      };
+
+      const cleanup = (): void => {
+        window.removeEventListener('pointermove', onPointerMove);
+        window.removeEventListener('pointerup', onPointerUp);
+        window.removeEventListener('pointercancel', onPointerCancel);
+        this.map.dragPan.enable();
+        document.body.classList.remove('is-dragging-from-map');
+        ghostEl?.remove();
+        ghostEl = null;
+        clearHighlight();
+        if (suppressClick) {
+          window.setTimeout(() => {
+            suppressClick = false;
+          }, 80);
+        }
+      };
+
+      const onPointerUp = (upEvent: PointerEvent): void => {
+        const wasDragging = isDragging;
+        const dropTarget = wasDragging
+          ? findDropTarget(upEvent.clientX, upEvent.clientY)
+          : null;
+        cleanup();
+
+        if (dropTarget) {
+          this.eventBus.emit('matrix:store-insert-requested', {
+            rowId: dropTarget.rowId,
+            storeId,
+            index: dropTarget.insertIndex,
+            weightKg: null,
+          });
+        }
+      };
+
+      const onPointerCancel = (): void => {
+        cleanup();
+      };
+
+      window.addEventListener('pointermove', onPointerMove);
+      window.addEventListener('pointerup', onPointerUp);
+      window.addEventListener('pointercancel', onPointerCancel);
     });
   }
 
@@ -478,7 +663,18 @@ export class MapView {
     if (waypoint.role === 'origin') el.classList.add('map-marker-origin');
     else if (waypoint.role === 'destination') el.classList.add('map-marker-destination');
 
-    el.textContent = waypoint.markerText ?? String(index + 1);
+    const dot = document.createElement('span');
+    dot.className = 'map-marker-dot-text';
+    dot.textContent = waypoint.markerText ?? String(index + 1);
+    el.appendChild(dot);
+
+    if (waypoint.role === 'stop' && waypoint.id !== 'store-preview') {
+      const tag = document.createElement('span');
+      tag.className = 'map-marker-name-tag';
+      tag.textContent = waypoint.label;
+      el.appendChild(tag);
+    }
+
     return el;
   }
 

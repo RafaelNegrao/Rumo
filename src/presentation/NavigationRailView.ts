@@ -60,6 +60,7 @@ const TOP_NAV_ITEMS: ReadonlyArray<NavItemConfig> = [
 export class NavigationRailView {
   private readonly container: HTMLElement;
   private activeTab: NavigationTab = 'home';
+  private isChatOpen = false;
 
   constructor(
     containerId: string,
@@ -78,6 +79,12 @@ export class NavigationRailView {
     this.eventBus.on('nav:tab-changed', ({ tab }) => {
       if (this.activeTab === tab) return;
       this.activeTab = tab;
+      this.render();
+    });
+
+    this.eventBus.on('chat:visibility-changed', ({ isOpen }) => {
+      if (this.isChatOpen === isOpen) return;
+      this.isChatOpen = isOpen;
       this.render();
     });
   }
@@ -99,6 +106,19 @@ export class NavigationRailView {
     this.container.innerHTML = `
       <div class="rail-group">${topButtons}</div>
       <div class="rail-group">
+        <button
+          type="button"
+          class="rail-btn rail-btn-ai ${this.isChatOpen ? 'is-active' : ''}"
+          data-chat-toggle="true"
+          data-tooltip="Assistente IA"
+          aria-label="Assistente IA"
+          aria-pressed="${this.isChatOpen}"
+        >
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"></path>
+            <path d="M12 8.5l.9 2.1 2.1.9-2.1.9-.9 2.1-.9-2.1-2.1-.9 2.1-.9.9-2.1z" fill="currentColor" stroke="none"></path>
+          </svg>
+        </button>
         <button
           type="button"
           class="rail-btn ${this.activeTab === 'settings' ? 'is-active' : ''}"
@@ -128,6 +148,12 @@ export class NavigationRailView {
           this.render();
           this.eventBus.emit('nav:tab-changed', { tab });
         });
+      });
+
+    this.container
+      .querySelector<HTMLButtonElement>('[data-chat-toggle]')
+      ?.addEventListener('click', () => {
+        this.eventBus.emit('chat:toggle-requested', undefined);
       });
   }
 }

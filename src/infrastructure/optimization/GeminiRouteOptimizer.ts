@@ -1,3 +1,4 @@
+import { ThinkingEffortLevel } from '../../core/events/AppEvents';
 import {
   FleetDeliveryItemInput,
   FleetDriverInput,
@@ -12,6 +13,9 @@ import {
 } from '../../domain/interfaces/IRouteOptimizer';
 import { Coordinate } from '../../domain/models/Coordinate';
 import { Waypoint } from '../../domain/models/Waypoint';
+import { RegionalCorridorClassifier } from '../../domain/services/RegionalCorridorClassifier';
+import { AiFallbackChain } from '../ai/AiFallbackChain';
+import { GroqJsonClient } from './GroqJsonClient';
 
 interface GeminiContentPart {
   text?: string;
@@ -37,14 +41,28 @@ interface FleetAiPayload {
 }
 
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
-const DEFAULT_MODEL = 'gemini-3-flash-preview';
+
+const THINKING_BUDGET_BY_LEVEL: Record<ThinkingEffortLevel, number> = {
+  1: 256,
+  2: 1024,
+  3: 2048,
+  4: 4096,
+  5: 8192,
+};
 
 export class GeminiRouteOptimizer implements IRouteOptimizer, IFleetOptimizer {
+  private readonly groqClient = new GroqJsonClient();
+  private readonly corridorClassifier = new RegionalCorridorClassifier();
+  private thinkingEffort: ThinkingEffortLevel = 3;
+
   constructor(
-    private readonly apiKey: string,
-    private readonly fallbackOptimizer: IRouteOptimizer,
-    private readonly model: string = DEFAULT_MODEL
+    private readonly fallbackChain: AiFallbackChain,
+    private readonly fallbackOptimizer: IRouteOptimizer
   ) {}
+
+  public setThinkingEffort(level: ThinkingEffortLevel): void {
+    this.thinkingEffort = level;
+  }
 
   public async optimize(
     waypoints: ReadonlyArray<Waypoint>,
@@ -54,13 +72,13 @@ export class GeminiRouteOptimizer implements IRouteOptimizer, IFleetOptimizer {
       return { orderedWaypoints: [...waypoints], distanceSavedKm: 0 };
     }
 
-    if (!this.apiKey.trim()) {
+    if (!this.fallbackChain.hasAnyProvider()) {
       return this.fallbackOptimizer.optimize(waypoints, context);
     }
 
     try {
       const prompt = this.buildSingleRoutePrompt(waypoints, context);
-      const parsed = await this.callGeminiJson<SingleRouteAiPayload>(prompt);
+      const parsed = await this.callAiJson<SingleRouteAiPayload>(prompt);
       const orderedWaypoints = this.reconstructOrderedWaypoints(
         waypoints,
         parsed?.orderedIds
@@ -98,10 +116,12 @@ export class GeminiRouteOptimizer implements IRouteOptimizer, IFleetOptimizer {
 
     let usedGeminiOrder = false;
 
-    if (this.apiKey.trim()) {
+    // For large 55+ item fleets, PairwiseFleetClusterer handles exact regional clustering directly
+    // without risking large-JSON LLM timeouts or token rate limits
+    if (this.fallbackChain.hasAnyProvider() && items.length <= 55) {
       try {
         const prompt = this.buildFleetPrompt(drivers, items);
-        const parsed = await this.callGeminiJson<FleetAiPayload>(prompt);
+        const parsed = await this.callAiJson<FleetAiPayload>(prompt);
         candidateAssignments = this.validateFleetAssignments(
           drivers,
           items,
@@ -152,28 +172,68 @@ export class GeminiRouteOptimizer implements IRouteOptimizer, IFleetOptimizer {
     });
   }
 
-  private async callGeminiJson<T>(prompt: string): Promise<T | null> {
-    const url = `${GEMINI_API_BASE}/${this.model}:generateContent?key=${encodeURIComponent(this.apiKey)}`;
-
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{ role: 'user', parts: [{ text: prompt }] }],
-        generationConfig: {
-          responseMimeType: 'application/json',
-          thinkingConfig: { thinkingBudget: 1024 },
-        },
-      }),
-    });
-
-    if (!response.ok) {
-      throw new Error(`Gemini API status ${response.status}`);
+  private async callAiJson<T>(prompt: string): Promise<T | null> {
+    const ordered = this.fallbackChain.getOrderedTargets(2);
+    for (const { target, index } of ordered) {
+      const apiKey = this.fallbackChain.getApiKey(target.provider);
+      if (!apiKey) continue;
+      try {
+        const result =
+          target.provider === 'groq'
+            ? await this.groqClient.completeJson<T>(apiKey, target.model, prompt)
+            : await this.callGeminiJson<T>(apiKey, target.model, prompt);
+        if (result) {
+          this.fallbackChain.markSuccess(index);
+          return result;
+        }
+        this.fallbackChain.markFailure(index);
+      } catch {
+        this.fallbackChain.markFailure(index);
+      }
     }
+    return null;
+  }
 
-    const data = (await response.json()) as GeminiResponse;
-    const rawText = this.extractResponseText(data);
-    return rawText ? (JSON.parse(rawText) as T) : null;
+  private async callGeminiJson<T>(
+    apiKey: string,
+    model: string,
+    prompt: string
+  ): Promise<T | null> {
+    const url = `${GEMINI_API_BASE}/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const thinkingBudget = THINKING_BUDGET_BY_LEVEL[this.thinkingEffort] ?? 2048;
+    const enrichedPrompt =
+      this.thinkingEffort >= 4
+        ? `${prompt}\n\nMODO DE OTIMIZAÇÃO PROFUNDA (nível ${this.thinkingEffort}/5): avalie cuidadosamente múltiplas permutações, corredores viários, retorno e janelas de recebimento para minimizar ao máximo distância, tempo e custo.`
+        : prompt;
+
+    const controller = new AbortController();
+    const timeoutMs = this.thinkingEffort >= 4 ? 12000 : 8000;
+    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+
+    try {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text: enrichedPrompt }] }],
+          generationConfig: {
+            responseMimeType: 'application/json',
+            thinkingConfig: { thinkingBudget },
+          },
+        }),
+        signal: controller.signal,
+      });
+
+      if (!response.ok) {
+        throw new Error(`Gemini API status ${response.status}`);
+      }
+
+      const data = (await response.json()) as GeminiResponse;
+      const rawText = this.extractResponseText(data);
+      return rawText ? (JSON.parse(rawText) as T) : null;
+    } finally {
+      window.clearTimeout(timer);
+    }
   }
 
   private buildFleetPrompt(
@@ -197,28 +257,39 @@ export class GeminiRouteOptimizer implements IRouteOptimizer, IFleetOptimizer {
         : null,
     }));
 
-    const itemSpecs = items.map((s) => ({
-      itemId: s.itemId,
-      nome: s.name,
-      lat: Number(s.lat.toFixed(5)),
-      lng: Number(s.lng.toFixed(5)),
-      pesoKg: s.weightKg,
-      recebeAPartirDas: s.receivingStartTime,
-      motoristaHabitualId: s.habitualDriverId ?? null,
-      motoristaHabitual: s.habitualDriverName ?? null,
-    }));
+    const firstOrigin = drivers.find((d) => d.origin)?.origin;
+    const depot = firstOrigin
+      ? { lat: firstOrigin.lat, lng: firstOrigin.lng }
+      : {
+          lat: items.reduce((s, i) => s + i.lat, 0) / Math.max(1, items.length),
+          lng: items.reduce((s, i) => s + i.lng, 0) / Math.max(1, items.length),
+        };
+
+    const itemSpecs = items.map((s) => {
+      const corridor = this.corridorClassifier.classify(s, depot);
+      return {
+        itemId: s.itemId,
+        nome: s.name,
+        regiaoCorredor: corridor.regionLabel,
+        lat: Number(s.lat.toFixed(5)),
+        lng: Number(s.lng.toFixed(5)),
+        pesoKg: s.weightKg,
+        recebeAPartirDas: s.receivingStartTime,
+        motoristaHabitualId: s.habitualDriverId ?? null,
+        motoristaHabitual: s.habitualDriverName ?? null,
+      };
+    });
 
     return [
-      'Você é um motor de otimização logística de frota de caminhões no Brasil.',
+      'Você é um motor especialista em roteirização logística de caminhões no Brasil.',
       `Horário atual de referência (trânsito): ${currentTime}.`,
       'REDISTRIBUA e ORDENE todas as entregas abaixo entre os veículos disponíveis.',
-      'Regras obrigatórias:',
-      '1. CAPACIDADE DE CARGA (PRIORIDADE MÁXIMA): a soma de "pesoKg" dos itens atribuídos a cada veículo NÃO pode ultrapassar "capacidadeMaximaKg". Mova entregas de veículos sobrecarregados para veículos com espaço livre.',
-      '2. BALANCEAMENTO ENTRE MOTORISTAS: distribua a quantidade de lojas e o peso de forma equilibrada entre os veículos disponíveis (ex.: com 10 lojas e 2 motoristas, busque algo próximo de 5 e 5 ou 6 e 4, evitando 9 e 1).',
-      '3. MOTORISTA HABITUAL: quando possível e sem violar capacidade nem gerar grande desvio geográfico, atribua cada loja ao veículo cujo "driverId" corresponde ao "motoristaHabitualId" da entrega.',
-      '4. AGRUPAMENTO POR REGIÃO GEOGRÁFICA: divida as entregas por setores/zonas próximas (Norte, Sul, Leste, Oeste, Centro) para que um mesmo caminhão NÃO atravesse a cidade de ponta a ponta desnecessariamente.',
-      '5. DENTRO DE CADA VEÍCULO, ORDENE A ROTA NA MELHOR SEQUÊNCIA REAL DE VIAGEM: saindo da "saida" do veículo, seguindo um circuito contínuo sem zigue-zague por vias expressas (Marginais/avenidas principais), minimizando km total, faróis, consumo de diesel e respeitando "recebeAPartirDas".',
-      '6. Cada "itemId" deve aparecer EXATAMENTE UMA VEZ no resultado final.',
+      'Regras obrigatórias (em ordem estrita de prioridade):',
+      '1. CAPACIDADE DE CARGA (PRIORIDADE MÁXIMA): a soma de "pesoKg" dos itens atribuídos a cada veículo NÃO pode ultrapassar "capacidadeMaximaKg".',
+      '2. COESÃO REGIONAL E CORREDOR RODOVIÁRIO (REGRA CRÍTICA): mantenha cada veículo ESTRITAMENTE na mesma "regiaoCorredor". NUNCA misture Litoral (Ubatuba, Caraguá, Santos) com Interior/Vale do Paraíba (Campinas, Taubaté, Guaratinguetá, Bragança), e NUNCA misture corredores rodoviários opostos (ex.: Fernão Dias/Bragança com Dutra/Taubaté, ou Anhanguera/Campinas com Castelo/Sorocaba). Rotas urbanas na Capital podem ter mais paradas que rotas longas de rodovia — NÃO force número igual de paradas se isso misturar regiões! Só agrupe regiões vizinhas compatíveis quando houver menos veículos do que regiões.',
+      '3. MOTORISTA HABITUAL: quando compatível com a mesma região e capacidade, prefira atribuir a loja ao veículo de seu "motoristaHabitualId".',
+      '4. SEQUÊNCIA CONTÍNUA NO MESMO EIXO: dentro de cada veículo, ordene as paradas na progressão natural da rodovia/região sem zigue-zague, minimizando km total, faróis, diesel e respeitando "recebeAPartirDas".',
+      '5. Cada "itemId" deve aparecer EXATAMENTE UMA VEZ no resultado final.',
       `Veículos: ${JSON.stringify(vehicleSpecs)}`,
       `Entregas: ${JSON.stringify(itemSpecs)}`,
       'Retorne APENAS JSON puro no formato: {"assignments":[{"rowId":"...","itemIds":["item-0","item-1"]}]}',

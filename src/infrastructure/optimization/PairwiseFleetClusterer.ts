@@ -5,6 +5,10 @@ import {
   FleetRowAssignment,
 } from '../../domain/interfaces/IFleetOptimizer';
 import { PairwiseMatrix } from '../../domain/interfaces/IRoutingProvider';
+import {
+  RegionalCorridorClassifier,
+  StoreCorridorProfile,
+} from '../../domain/services/RegionalCorridorClassifier';
 
 export interface FleetClusteringInput {
   readonly drivers: ReadonlyArray<FleetDriverInput>;
@@ -16,6 +20,9 @@ export interface FleetClusteringInput {
   readonly priority: OptimizationPriority;
   readonly dieselPricePerLiter: number;
   readonly truckKmPerLiter: number;
+  readonly refinementPasses?: number;
+  readonly keepSameRegion?: boolean;
+  readonly respectReceivingHours?: boolean;
 }
 
 interface VehicleBin {
@@ -27,10 +34,18 @@ interface VehicleBin {
   route: number[];
 }
 
+interface InternalCluster {
+  nodes: number[];
+  weightKg: number;
+}
+
 const EXPRESSWAY_REFERENCE_KMH = 65;
-const STOP_IMBALANCE_PENALTY = 14;
+const STRICT_PURE_CORRIDOR_MAX_PENALTY = 45;
+const GASKELL_LAMBDA = 1.65;
 
 export class PairwiseFleetClusterer {
+  private readonly corridorClassifier = new RegionalCorridorClassifier();
+
   public buildOptimalAssignments(
     input: FleetClusteringInput
   ): FleetRowAssignment[] {
@@ -39,10 +54,16 @@ export class PairwiseFleetClusterer {
       return drivers.map((d) => ({ rowId: d.rowId, itemIds: [] }));
     }
 
-    const bins = this.buildClarkeWrightBins(input);
-    this.refineWithCrossVehicleMovesAndSwaps(bins, input);
-    this.balanceStopsAcrossBins(bins, input);
-    this.refineWithCrossVehicleMovesAndSwaps(bins, input);
+    const profiles = this.buildProfiles(input);
+    const bins = this.buildRegionalClustersAndAssignBins(input, profiles);
+
+    const passes = Math.max(1, Math.min(8, input.refinementPasses ?? 3));
+    for (let pass = 0; pass < passes; pass += 1) {
+      this.refineWithCrossVehicleMovesAndSwaps(bins, input, profiles);
+      for (const bin of bins) {
+        this.optimizeBinSequence2Opt(bin, input);
+      }
+    }
 
     return bins.map((bin) => ({
       rowId: bin.rowId,
@@ -55,6 +76,7 @@ export class PairwiseFleetClusterer {
     input: FleetClusteringInput
   ): FleetRowAssignment[] {
     const { drivers, items } = input;
+    const profiles = this.buildProfiles(input);
     const indexByItemId = new Map(items.map((item, idx) => [item.itemId, idx]));
 
     const bins: VehicleBin[] = drivers.map((driver) => {
@@ -73,9 +95,13 @@ export class PairwiseFleetClusterer {
       };
     });
 
-    this.refineWithCrossVehicleMovesAndSwaps(bins, input);
-    this.balanceStopsAcrossBins(bins, input);
-    this.refineWithCrossVehicleMovesAndSwaps(bins, input);
+    const passes = Math.max(1, Math.min(8, input.refinementPasses ?? 3));
+    for (let pass = 0; pass < passes; pass += 1) {
+      this.refineWithCrossVehicleMovesAndSwaps(bins, input, profiles);
+      for (const bin of bins) {
+        this.optimizeBinSequence2Opt(bin, input);
+      }
+    }
 
     return bins.map((bin) => ({
       rowId: bin.rowId,
@@ -88,8 +114,8 @@ export class PairwiseFleetClusterer {
     input: FleetClusteringInput
   ): number {
     const { drivers, items } = input;
+    const profiles = this.buildProfiles(input);
     const indexByItemId = new Map(items.map((item, idx) => [item.itemId, idx]));
-    const counts: number[] = [];
     let total = 0;
 
     for (const driver of drivers) {
@@ -98,45 +124,63 @@ export class PairwiseFleetClusterer {
         .map((id) => indexByItemId.get(id))
         .filter((idx): idx is number => idx !== undefined);
 
-      counts.push(route.length);
       const usedKg = route.reduce((sum, idx) => sum + items[idx].weightKg, 0);
       const capKg = this.normalizeCapacityKg(driver.truckWeightTons);
       const overloadKg = Math.max(0, usedKg - capKg);
 
       total +=
-        this.computeBinRouteCost(route, driver.driverId ?? null, input) +
-        overloadKg * 2;
-    }
-
-    if (counts.length >= 2) {
-      const spread = Math.max(...counts) - Math.min(...counts);
-      if (spread > 1) {
-        total += (spread - 1) * STOP_IMBALANCE_PENALTY;
-      }
+        this.computeBinRouteCost(
+          route,
+          driver.driverId ?? null,
+          input,
+          profiles
+        ) +
+        overloadKg * 3.5;
     }
 
     return total;
   }
 
-  private buildClarkeWrightBins(input: FleetClusteringInput): VehicleBin[] {
+  private buildProfiles(
+    input: FleetClusteringInput
+  ): ReadonlyArray<StoreCorridorProfile> {
+    const firstOrigin = input.drivers.find((d) => d.origin)?.origin;
+    const depot = firstOrigin
+      ? { lat: firstOrigin.lat, lng: firstOrigin.lng }
+      : {
+          lat:
+            input.items.reduce((s, i) => s + i.lat, 0) /
+            Math.max(1, input.items.length),
+          lng:
+            input.items.reduce((s, i) => s + i.lng, 0) /
+            Math.max(1, input.items.length),
+        };
+
+    return input.items.map((item) =>
+      this.corridorClassifier.classify(item, depot)
+    );
+  }
+
+  private buildRegionalClustersAndAssignBins(
+    input: FleetClusteringInput,
+    profiles: ReadonlyArray<StoreCorridorProfile>
+  ): VehicleBin[] {
     const { drivers, items } = input;
     const m = items.length;
-    const maxVehicleCapacity = Math.max(
-      ...drivers.map((d) => this.normalizeCapacityKg(d.truckWeightTons))
-    );
+    const capacities = drivers
+      .map((d) => this.normalizeCapacityKg(d.truckWeightTons))
+      .sort((a, b) => a - b);
+    const medianCapacity =
+      capacities[Math.floor(capacities.length / 2)] ?? 2000;
+    const maxVehicleCapacity = capacities[capacities.length - 1] ?? 2000;
 
-    interface Cluster {
-      nodes: number[];
-      weightKg: number;
-    }
-
-    const clusters: Array<Cluster | null> = items.map((item, idx) => ({
+    const clusters: Array<InternalCluster | null> = items.map((item, idx) => ({
       nodes: [idx],
       weightKg: item.weightKg,
     }));
     const clusterOfNode = items.map((_, idx) => idx);
 
-    // Compute Clarke-Wright pairwise savings S(i, j) = c(0, i) + c(0, j) - c(i, j) for ALL pairs (i, j)
+    // Stage 1: Parametrized Yellow-Gaskell Savings strictly within compatible corridors
     const savings: Array<{ i: number; j: number; saving: number }> = [];
     for (let i = 0; i < m; i += 1) {
       for (let j = 0; j < m; j += 1) {
@@ -144,29 +188,46 @@ export class PairwiseFleetClusterer {
         const c0i = this.legCost(0, i + 1, input);
         const cj0 = this.legCost(j + 1, 0, input);
         const cij = this.legCost(i + 1, j + 1, input);
+        const roadKm = input.matrixWithDepot.distancesKm[i + 1]?.[j + 1] ?? 0;
+        const enforceRegion = input.keepSameRegion !== false;
+        const penalty = enforceRegion
+          ? this.corridorClassifier.computePairIncompatibilityPenalty(
+              profiles[i],
+              profiles[j],
+              roadKm
+            )
+          : 0;
+        if (enforceRegion && penalty > STRICT_PURE_CORRIDOR_MAX_PENALTY) {
+          continue;
+        }
 
+        const sameCorridorBonus =
+          enforceRegion && profiles[i].corridorId === profiles[j].corridorId
+            ? 28
+            : 0;
         const sameHabitualBonus =
           items[i].habitualDriverId &&
           items[i].habitualDriverId === items[j].habitualDriverId
             ? 3.5
             : 0;
 
-        savings.push({
-          i,
-          j,
-          saving: cj0 + c0i - cij + sameHabitualBonus,
-        });
+        const saving =
+          c0i +
+          cj0 -
+          GASKELL_LAMBDA * cij -
+          penalty +
+          sameCorridorBonus +
+          sameHabitualBonus;
+
+        if (saving > 0) {
+          savings.push({ i, j, saving });
+        }
       }
     }
 
     savings.sort((a, b) => b.saving - a.saving);
 
-    let activeClusterCount = m;
     for (const pair of savings) {
-      if (activeClusterCount <= drivers.length && pair.saving <= 0) {
-        break;
-      }
-
       const cIdxA = clusterOfNode[pair.i];
       const cIdxB = clusterOfNode[pair.j];
       if (cIdxA === cIdxB) continue;
@@ -175,16 +236,19 @@ export class PairwiseFleetClusterer {
       const clusterB = clusters[cIdxB];
       if (!clusterA || !clusterB) continue;
 
-      // Clarke-Wright merges tail of A with head of B
       const isTailOfA = clusterA.nodes[clusterA.nodes.length - 1] === pair.i;
       const isHeadOfB = clusterB.nodes[0] === pair.j;
       if (!isTailOfA || !isHeadOfB) continue;
 
-      if (clusterA.weightKg + clusterB.weightKg > maxVehicleCapacity) {
+      if (clusterA.weightKg + clusterB.weightKg > medianCapacity) {
         continue;
       }
 
-      if (activeClusterCount <= drivers.length) {
+      if (
+        input.keepSameRegion !== false &&
+        this.maxCrossClusterPenalty(clusterA.nodes, clusterB.nodes, input, profiles) >
+          STRICT_PURE_CORRIDOR_MAX_PENALTY
+      ) {
         continue;
       }
 
@@ -194,12 +258,124 @@ export class PairwiseFleetClusterer {
         clusterOfNode[node] = cIdxA;
       }
       clusters[cIdxB] = null;
-      activeClusterCount -= 1;
     }
 
-    const survivingClusters = clusters
-      .filter((c): c is Cluster => c !== null)
-      .sort((a, b) => b.weightKg - a.weightKg);
+    let activeClusters: InternalCluster[] = clusters.filter(
+      (c): c is InternalCluster => c !== null
+    );
+
+    // Stage 2 (Low-vehicle exception): If we have more regional clusters than available trucks,
+    // merge the most geographically compatible clusters first while respecting vehicle capacity
+    while (activeClusters.length > drivers.length) {
+      let bestPair: {
+        aIdx: number;
+        bIdx: number;
+        mergedOrder: number[];
+        deltaCost: number;
+      } | null = null;
+
+      for (let a = 0; a < activeClusters.length - 1; a += 1) {
+        for (let b = a + 1; b < activeClusters.length; b += 1) {
+          const cA = activeClusters[a];
+          const cB = activeClusters[b];
+          if (cA.weightKg + cB.weightKg > maxVehicleCapacity) continue;
+
+          const costSeparate =
+            this.computeBinRouteCost(cA.nodes, null, input, profiles) +
+            this.computeBinRouteCost(cB.nodes, null, input, profiles);
+
+          const candidateAB = [...cA.nodes, ...cB.nodes];
+          const candidateBA = [...cB.nodes, ...cA.nodes];
+          const costAB = this.computeBinRouteCost(
+            candidateAB,
+            null,
+            input,
+            profiles
+          );
+          const costBA = this.computeBinRouteCost(
+            candidateBA,
+            null,
+            input,
+            profiles
+          );
+          const mergedOrder = costAB <= costBA ? candidateAB : candidateBA;
+          const deltaCost = Math.min(costAB, costBA) - costSeparate;
+
+          if (!bestPair || deltaCost < bestPair.deltaCost) {
+            bestPair = { aIdx: a, bIdx: b, mergedOrder, deltaCost };
+          }
+        }
+      }
+
+      if (!bestPair) break;
+
+      const target = activeClusters[bestPair.aIdx];
+      const absorbed = activeClusters[bestPair.bIdx];
+      target.nodes = bestPair.mergedOrder;
+      target.weightKg += absorbed.weightKg;
+      activeClusters.splice(bestPair.bIdx, 1);
+    }
+
+    // Stage 3 (Extra vehicles available): Split largest single-region clusters cleanly along
+    // radial/angular progression so extra trucks split heavy corridors instead of mixing regions
+    while (
+      activeClusters.length < drivers.length &&
+      activeClusters.some((c) => c.nodes.length >= 2)
+    ) {
+      let splitIdx = -1;
+      let bestScore = -1;
+
+      activeClusters.forEach((c, idx) => {
+        if (c.nodes.length < 2) return;
+        const score = c.weightKg + c.nodes.length * 180;
+        if (score > bestScore) {
+          bestScore = score;
+          splitIdx = idx;
+        }
+      });
+
+      if (splitIdx < 0) break;
+
+      const clusterToSplit = activeClusters[splitIdx];
+      const sortedNodes = [...clusterToSplit.nodes].sort((n1, n2) => {
+        const p1 = profiles[n1];
+        const p2 = profiles[n2];
+        if (p1.macroGroup === 'metro' && p2.macroGroup === 'metro') {
+          return p1.bearingDeg - p2.bearingDeg;
+        }
+        return p1.distanceFromDepotKm - p2.distanceFromDepotKm;
+      });
+
+      const mid = Math.ceil(sortedNodes.length / 2);
+      const firstHalf = sortedNodes.slice(0, mid);
+      const secondHalf = sortedNodes.slice(mid);
+
+      activeClusters.splice(
+        splitIdx,
+        1,
+        {
+          nodes: firstHalf,
+          weightKg: firstHalf.reduce((s, n) => s + items[n].weightKg, 0),
+        },
+        {
+          nodes: secondHalf,
+          weightKg: secondHalf.reduce((s, n) => s + items[n].weightKg, 0),
+        }
+      );
+    }
+
+    // Peripheral corridors claim dedicated trucks FIRST; Metro acts as the elastic central buffer
+    const clusterPriority = (c: InternalCluster): number => {
+      const hasPeripheral = c.nodes.some(
+        (idx) => profiles[idx].macroGroup !== 'metro'
+      );
+      const maxDist = Math.max(
+        ...c.nodes.map((idx) => profiles[idx].distanceFromDepotKm)
+      );
+      return (hasPeripheral ? 100000 : 0) + (maxDist > 90 ? 20000 : 0) + c.weightKg;
+    };
+
+    activeClusters.sort((a, b) => clusterPriority(b) - clusterPriority(a));
 
     const bins: VehicleBin[] = drivers.map((driver) => ({
       rowId: driver.rowId,
@@ -211,8 +387,7 @@ export class PairwiseFleetClusterer {
 
     const unassignedNodes: number[] = [];
 
-    // Match largest clusters to best fitting/habitual vehicles first
-    for (const cluster of survivingClusters) {
+    for (const cluster of activeClusters) {
       const emptyFittingBins = bins.filter(
         (b) => b.route.length === 0 && b.capacityKg >= cluster.weightKg
       );
@@ -226,7 +401,8 @@ export class PairwiseFleetClusterer {
             (idx) =>
               bin.driverId && items[idx].habitualDriverId === bin.driverId
           ).length;
-          const capSlackScore = -Math.abs(bin.capacityKg - cluster.weightKg) * 0.0001;
+          const capSlackScore =
+            -Math.abs(bin.capacityKg - cluster.weightKg) * 0.0001;
           const affinity = habitualMatches * 10 + capSlackScore;
           if (affinity > bestAffinity) {
             bestAffinity = affinity;
@@ -241,8 +417,14 @@ export class PairwiseFleetClusterer {
       }
     }
 
-    // Insert any remaining nodes by lowest actual pairwise insertion delta across all fitting vehicles
-    unassignedNodes.sort((a, b) => items[b].weightKg - items[a].weightKg);
+    // Place peripheral unassigned nodes BEFORE metro buffer nodes so peripheral overflow
+    // never gets forced into an incompatible interior/coastal truck due to tight capacity
+    unassignedNodes.sort((a, b) => {
+      const pA = profiles[a].macroGroup !== 'metro' ? 1 : 0;
+      const pB = profiles[b].macroGroup !== 'metro' ? 1 : 0;
+      if (pA !== pB) return pB - pA;
+      return items[b].weightKg - items[a].weightKg;
+    });
 
     for (const nodeIdx of unassignedNodes) {
       const weight = items[nodeIdx].weightKg;
@@ -254,10 +436,15 @@ export class PairwiseFleetClusterer {
       let bestCostDelta = Number.POSITIVE_INFINITY;
 
       for (const bin of pool) {
-        const { pos, delta } = this.findBestInsertionInBin(bin, nodeIdx, input);
+        const { pos, delta } = this.findBestInsertionInBin(
+          bin,
+          nodeIdx,
+          input,
+          profiles
+        );
         const overloadPenalty =
           bin.usedKg + weight > bin.capacityKg
-            ? (bin.usedKg + weight - bin.capacityKg) * 2
+            ? (bin.usedKg + weight - bin.capacityKg) * 3.5
             : 0;
         const totalDelta = delta + overloadPenalty;
         if (totalDelta < bestCostDelta) {
@@ -276,21 +463,24 @@ export class PairwiseFleetClusterer {
 
   private refineWithCrossVehicleMovesAndSwaps(
     bins: VehicleBin[],
-    input: FleetClusteringInput
+    input: FleetClusteringInput,
+    profiles: ReadonlyArray<StoreCorridorProfile>
   ): void {
     const { items } = input;
     if (bins.length < 2) return;
 
+    const shouldKeepAllVehiclesActive = items.length >= bins.length;
     let improved = true;
     let guard = 0;
 
-    while (improved && guard < 35) {
+    while (improved && guard < 40) {
       improved = false;
       guard += 1;
 
-      // 1. Relocate single delivery from bin A to bin B when pairwise road cost drops
+      // 1. Relocate single delivery from bin A to bin B when regional + road cost drops
       for (const binA of bins) {
         if (binA.route.length === 0) continue;
+        if (shouldKeepAllVehiclesActive && binA.route.length <= 1) continue;
 
         for (let posA = 0; posA < binA.route.length; posA += 1) {
           const node = binA.route[posA];
@@ -298,7 +488,8 @@ export class PairwiseFleetClusterer {
           const costBeforeA = this.computeBinRouteCost(
             binA.route,
             binA.driverId,
-            input
+            input,
+            profiles
           );
           const routeWithoutA = [
             ...binA.route.slice(0, posA),
@@ -307,7 +498,8 @@ export class PairwiseFleetClusterer {
           const costAfterA = this.computeBinRouteCost(
             routeWithoutA,
             binA.driverId,
-            input
+            input,
+            profiles
           );
           const savingInA = costBeforeA - costAfterA;
 
@@ -318,20 +510,14 @@ export class PairwiseFleetClusterer {
             if (binB === binA) continue;
             if (binB.usedKg + weight > binB.capacityKg) continue;
 
-            // Never increase stop-count imbalance beyond a fair split (e.g. 9 vs 1)
-            const currentSpread = binA.route.length - binB.route.length;
-            const nextSpread = binB.route.length + 1 - (binA.route.length - 1);
-            if (nextSpread > 1 && nextSpread > currentSpread) {
-              continue;
-            }
-
             const { pos, delta } = this.findBestInsertionInBin(
               binB,
               node,
-              input
+              input,
+              profiles
             );
             const netGain = savingInA - delta;
-            if (netGain > 0.05 && (!bestTarget || netGain > bestTarget.gain)) {
+            if (netGain > 0.25 && (!bestTarget || netGain > bestTarget.gain)) {
               bestTarget = { bin: binB, pos, gain: netGain };
             }
           }
@@ -350,7 +536,7 @@ export class PairwiseFleetClusterer {
 
       if (improved) continue;
 
-      // 2. Pairwise 1-for-1 swap across vehicles (comparing every cross-vehicle pair mutually)
+      // 2. Pairwise 1-for-1 swap across vehicles (strongly expels out-of-region outliers)
       for (let a = 0; a < bins.length - 1; a += 1) {
         const binA = bins[a];
         if (binA.route.length === 0) continue;
@@ -360,8 +546,18 @@ export class PairwiseFleetClusterer {
           if (binB.route.length === 0) continue;
 
           const baseCost =
-            this.computeBinRouteCost(binA.route, binA.driverId, input) +
-            this.computeBinRouteCost(binB.route, binB.driverId, input);
+            this.computeBinRouteCost(
+              binA.route,
+              binA.driverId,
+              input,
+              profiles
+            ) +
+            this.computeBinRouteCost(
+              binB.route,
+              binB.driverId,
+              input,
+              profiles
+            );
 
           for (let i = 0; i < binA.route.length; i += 1) {
             const nodeA = binA.route[i];
@@ -383,10 +579,20 @@ export class PairwiseFleetClusterer {
               nextRouteB[j] = nodeA;
 
               const swappedCost =
-                this.computeBinRouteCost(nextRouteA, binA.driverId, input) +
-                this.computeBinRouteCost(nextRouteB, binB.driverId, input);
+                this.computeBinRouteCost(
+                  nextRouteA,
+                  binA.driverId,
+                  input,
+                  profiles
+                ) +
+                this.computeBinRouteCost(
+                  nextRouteB,
+                  binB.driverId,
+                  input,
+                  profiles
+                );
 
-              if (swappedCost + 0.05 < baseCost) {
+              if (swappedCost + 0.25 < baseCost) {
                 binA.route = nextRouteA;
                 binA.usedKg = nextUsedA;
                 binB.route = nextRouteB;
@@ -401,15 +607,136 @@ export class PairwiseFleetClusterer {
         }
         if (improved) break;
       }
+
+      if (improved) continue;
+
+      // 3. 1-for-2 swap to untangle tight-capacity regional outliers (e.g. 1 heavy store <-> 2 lighter stores)
+      if (this.tryOneForTwoRegionalSwap(bins, input, profiles)) {
+        improved = true;
+      }
+    }
+  }
+
+  private tryOneForTwoRegionalSwap(
+    bins: VehicleBin[],
+    input: FleetClusteringInput,
+    profiles: ReadonlyArray<StoreCorridorProfile>
+  ): boolean {
+    const { items } = input;
+
+    for (const binA of bins) {
+      if (binA.route.length < 2) continue;
+      const penA = this.computeRouteRegionalPenalty(binA.route, input, profiles);
+
+      for (const binB of bins) {
+        if (binB === binA || binB.route.length < 2) continue;
+        const penB = this.computeRouteRegionalPenalty(binB.route, input, profiles);
+        if (penA < 60 && penB < 60) continue;
+
+        const baseCost =
+          this.computeBinRouteCost(binA.route, binA.driverId, input, profiles) +
+          this.computeBinRouteCost(binB.route, binB.driverId, input, profiles);
+
+        for (let i = 0; i < binA.route.length; i += 1) {
+          const nodeA = binA.route[i];
+          const wA = items[nodeA].weightKg;
+
+          for (let j1 = 0; j1 < binB.route.length - 1; j1 += 1) {
+            for (let j2 = j1 + 1; j2 < binB.route.length; j2 += 1) {
+              const nB1 = binB.route[j1];
+              const nB2 = binB.route[j2];
+              const wB = items[nB1].weightKg + items[nB2].weightKg;
+
+              const nextUsedA = binA.usedKg - wA + wB;
+              const nextUsedB = binB.usedKg - wB + wA;
+              if (nextUsedA > binA.capacityKg || nextUsedB > binB.capacityKg) {
+                continue;
+              }
+
+              const nextRouteA = [
+                ...binA.route.slice(0, i),
+                nB1,
+                nB2,
+                ...binA.route.slice(i + 1),
+              ];
+              const nextRouteB = binB.route.filter(
+                (_, idx) => idx !== j1 && idx !== j2
+              );
+              nextRouteB.splice(j1, 0, nodeA);
+
+              const nextCost =
+                this.computeBinRouteCost(
+                  nextRouteA,
+                  binA.driverId,
+                  input,
+                  profiles
+                ) +
+                this.computeBinRouteCost(
+                  nextRouteB,
+                  binB.driverId,
+                  input,
+                  profiles
+                );
+
+              if (nextCost + 5 < baseCost) {
+                binA.route = nextRouteA;
+                binA.usedKg = nextUsedA;
+                binB.route = nextRouteB;
+                binB.usedKg = nextUsedB;
+                return true;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    return false;
+  }
+
+  private optimizeBinSequence2Opt(
+    bin: VehicleBin,
+    input: FleetClusteringInput
+  ): void {
+    if (bin.route.length < 3) return;
+    let improved = true;
+    let guard = 0;
+
+    while (improved && guard < 20) {
+      improved = false;
+      guard += 1;
+
+      let bestCost = this.computePureTravelCost(bin.route, input);
+      for (let i = 0; i < bin.route.length - 1; i += 1) {
+        for (let k = i + 1; k < bin.route.length; k += 1) {
+          const reversed = [
+            ...bin.route.slice(0, i),
+            ...bin.route.slice(i, k + 1).reverse(),
+            ...bin.route.slice(k + 1),
+          ];
+          const candidateCost = this.computePureTravelCost(reversed, input);
+          if (candidateCost + 0.05 < bestCost) {
+            bin.route = reversed;
+            bestCost = candidateCost;
+            improved = true;
+          }
+        }
+      }
     }
   }
 
   private findBestInsertionInBin(
     bin: VehicleBin,
     nodeIdx: number,
-    input: FleetClusteringInput
+    input: FleetClusteringInput,
+    profiles: ReadonlyArray<StoreCorridorProfile>
   ): { pos: number; delta: number } {
-    const baseCost = this.computeBinRouteCost(bin.route, bin.driverId, input);
+    const baseCost = this.computeBinRouteCost(
+      bin.route,
+      bin.driverId,
+      input,
+      profiles
+    );
     let bestPos = 0;
     let bestDelta = Number.POSITIVE_INFINITY;
 
@@ -420,7 +747,8 @@ export class PairwiseFleetClusterer {
         ...bin.route.slice(pos),
       ];
       const delta =
-        this.computeBinRouteCost(candidate, bin.driverId, input) - baseCost;
+        this.computeBinRouteCost(candidate, bin.driverId, input, profiles) -
+        baseCost;
       if (delta < bestDelta) {
         bestDelta = delta;
         bestPos = pos;
@@ -430,100 +758,38 @@ export class PairwiseFleetClusterer {
     return { pos: bestPos, delta: bestDelta };
   }
 
-  private balanceStopsAcrossBins(
-    bins: VehicleBin[],
-    input: FleetClusteringInput
-  ): void {
-    const { items } = input;
-    if (bins.length < 2) return;
-
-    const maxGuard = items.length * 2;
-    let guard = 0;
-
-    while (guard < maxGuard) {
-      guard += 1;
-
-      const sorted = [...bins].sort((a, b) => a.route.length - b.route.length);
-      const lightest = sorted[0];
-      const heaviest = sorted[sorted.length - 1];
-
-      if (heaviest.route.length - lightest.route.length <= 1) {
-        break;
-      }
-
-      let bestMove: {
-        fromBin: VehicleBin;
-        toBin: VehicleBin;
-        fromPos: number;
-        toPos: number;
-        netCost: number;
-      } | null = null;
-
-      for (const fromBin of bins) {
-        if (fromBin.route.length < heaviest.route.length - 0) {
-          continue;
-        }
-
-        const costBeforeFrom = this.computeBinRouteCost(
-          fromBin.route,
-          fromBin.driverId,
-          input
+  private maxCrossClusterPenalty(
+    nodesA: ReadonlyArray<number>,
+    nodesB: ReadonlyArray<number>,
+    input: FleetClusteringInput,
+    profiles: ReadonlyArray<StoreCorridorProfile>
+  ): number {
+    let maxPenalty = 0;
+    for (const a of nodesA) {
+      for (const b of nodesB) {
+        const roadKm = input.matrixWithDepot.distancesKm[a + 1]?.[b + 1] ?? 0;
+        const p = this.corridorClassifier.computePairIncompatibilityPenalty(
+          profiles[a],
+          profiles[b],
+          roadKm
         );
-
-        for (let fromPos = 0; fromPos < fromBin.route.length; fromPos += 1) {
-          const node = fromBin.route[fromPos];
-          const weight = items[node].weightKg;
-          const routeWithout = [
-            ...fromBin.route.slice(0, fromPos),
-            ...fromBin.route.slice(fromPos + 1),
-          ];
-          const savingFrom =
-            costBeforeFrom -
-            this.computeBinRouteCost(routeWithout, fromBin.driverId, input);
-
-          for (const toBin of bins) {
-            if (toBin === fromBin) continue;
-            if (fromBin.route.length - toBin.route.length <= 1) continue;
-            if (toBin.usedKg + weight > toBin.capacityKg) continue;
-
-            const { pos: toPos, delta: costTo } = this.findBestInsertionInBin(
-              toBin,
-              node,
-              input
-            );
-            const netCost = costTo - savingFrom;
-
-            if (!bestMove || netCost < bestMove.netCost) {
-              bestMove = { fromBin, toBin, fromPos, toPos, netCost };
-            }
-          }
-        }
+        if (p > maxPenalty) maxPenalty = p;
       }
-
-      if (!bestMove) break;
-
-      const [movedNode] = bestMove.fromBin.route.splice(bestMove.fromPos, 1);
-      const movedWeight = items[movedNode].weightKg;
-      bestMove.fromBin.usedKg -= movedWeight;
-      bestMove.toBin.route.splice(bestMove.toPos, 0, movedNode);
-      bestMove.toBin.usedKg += movedWeight;
     }
+    return maxPenalty;
   }
 
   private computeBinRouteCost(
     route: ReadonlyArray<number>,
     driverId: string | null,
-    input: FleetClusteringInput
+    input: FleetClusteringInput,
+    profiles: ReadonlyArray<StoreCorridorProfile>
   ): number {
     if (route.length === 0) return 0;
 
-    let cost = this.legCost(0, route[0] + 1, input);
-    for (let i = 0; i < route.length - 1; i += 1) {
-      cost += this.legCost(route[i] + 1, route[i + 1] + 1, input);
-    }
-    cost += this.legCost(route[route.length - 1] + 1, 0, input);
+    let cost = this.computePureTravelCost(route, input);
+    cost += this.computeRouteRegionalPenalty(route, input, profiles);
 
-    // Reward habitual driver affinity gently so habitual matches win when geographically reasonable
     for (const idx of route) {
       const habitual = input.items[idx].habitualDriverId;
       if (habitual && driverId && habitual === driverId) {
@@ -532,6 +798,47 @@ export class PairwiseFleetClusterer {
     }
 
     return cost;
+  }
+
+  private computePureTravelCost(
+    route: ReadonlyArray<number>,
+    input: FleetClusteringInput
+  ): number {
+    if (route.length === 0) return 0;
+    let cost = this.legCost(0, route[0] + 1, input);
+    for (let i = 0; i < route.length - 1; i += 1) {
+      cost += this.legCost(route[i] + 1, route[i + 1] + 1, input);
+    }
+    cost += this.legCost(route[route.length - 1] + 1, 0, input);
+    return cost;
+  }
+
+  private computeRouteRegionalPenalty(
+    route: ReadonlyArray<number>,
+    input: FleetClusteringInput,
+    profiles: ReadonlyArray<StoreCorridorProfile>
+  ): number {
+    if (input.keepSameRegion === false || route.length <= 1) return 0;
+
+    let maxPairPenalty = 0;
+    let adjacentPenaltySum = 0;
+
+    for (let i = 0; i < route.length; i += 1) {
+      for (let j = i + 1; j < route.length; j += 1) {
+        const a = route[i];
+        const b = route[j];
+        const roadKm = input.matrixWithDepot.distancesKm[a + 1]?.[b + 1] ?? 0;
+        const p = this.corridorClassifier.computePairIncompatibilityPenalty(
+          profiles[a],
+          profiles[b],
+          roadKm
+        );
+        if (p > maxPairPenalty) maxPairPenalty = p;
+        if (j === i + 1) adjacentPenaltySum += p;
+      }
+    }
+
+    return maxPairPenalty + adjacentPenaltySum * 0.45;
   }
 
   private legCost(

@@ -27,26 +27,37 @@ export class RouteTrialEvaluator {
     priority: OptimizationPriority = 'balanced'
   ): number {
     const waitMinutes = trial.totalWaitMinutes ?? 0;
+    const inversionMinutes = trial.openingInversionMinutes ?? 0;
 
     switch (priority) {
       case 'shortest':
-        return trial.totalDistanceKm + waitMinutes * 0.12;
+        return (
+          trial.totalDistanceKm +
+          waitMinutes * 0.12 +
+          inversionMinutes * 0.18
+        );
       case 'cheapest':
-        return trial.estimatedDieselCost + waitMinutes * 0.25;
+        return (
+          trial.estimatedDieselCost +
+          waitMinutes * 0.25 +
+          inversionMinutes * 0.22
+        );
       case 'fewest-lights':
         return (
           trial.estimatedTrafficLights +
           trial.totalDistanceKm * 0.01 +
-          waitMinutes * 0.35
+          waitMinutes * 0.35 +
+          inversionMinutes * 0.25
         );
       case 'fastest':
-        return trial.estimatedDurationMinutes;
+        return trial.estimatedDurationMinutes + inversionMinutes * 0.3;
       case 'balanced':
       default:
         return (
           trial.estimatedDieselCost +
           trial.estimatedDurationMinutes * BALANCED_TIME_WEIGHT_PER_MINUTE +
-          waitMinutes * 0.73
+          waitMinutes * 0.73 +
+          inversionMinutes * 0.28
         );
     }
   }

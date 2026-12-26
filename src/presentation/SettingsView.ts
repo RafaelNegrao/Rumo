@@ -8,6 +8,8 @@ import { SearchableDropdown, SelectOption } from './components/SearchableSelect'
 
 const PREVIEW_DEBOUNCE_MS = 650;
 
+type SettingsSubTab = 'general' | 'operation' | 'about';
+
 export class SettingsView {
   private readonly container: HTMLElement;
   private readonly dropdown = new SearchableDropdown();
@@ -17,6 +19,7 @@ export class SettingsView {
   private globalStartId = 'headquarters';
   private globalEndId = 'headquarters';
   private debounceTimer: number | null = null;
+  private activeSubTab: SettingsSubTab = 'general';
 
   constructor(
     containerId: string,
@@ -73,197 +76,251 @@ export class SettingsView {
       </div>
 
       <div class="settings-scroll">
-        <div class="settings-grid">
-          <div class="settings-col">
-            <section class="crud-card settings-card">
-              <div class="settings-card-header">
-                <h3>Matriz</h3>
-              </div>
-              <div id="hq-current-slot"></div>
-              <form id="hq-form" class="entity-form">
-                <label class="metric-input">
-                  <span>Nome da Matriz</span>
-                  <input
-                    id="hq-name"
-                    type="text"
-                    placeholder="Ex: Matriz / CD Central"
-                    value="Matriz"
-                  />
-                </label>
-                <div class="metric-input">
-                  <label for="hq-address"><span>CEP ou endereço da Matriz</span></label>
-                  <div class="address-field-row">
+        <div class="settings-tabbed-shell">
+          <aside class="settings-tabs-nav" role="tablist" aria-label="Categorias de configurações">
+            <button
+              type="button"
+              class="settings-tab-btn is-active"
+              role="tab"
+              aria-selected="true"
+              data-settings-tab="general"
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path>
+                <polyline points="9 22 9 12 15 12 15 22"></polyline>
+              </svg>
+              <span>Matriz e Rotas</span>
+            </button>
+            <button
+              type="button"
+              class="settings-tab-btn"
+              role="tab"
+              aria-selected="false"
+              data-settings-tab="operation"
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="4" y1="21" x2="4" y2="14"></line>
+                <line x1="4" y1="10" x2="4" y2="3"></line>
+                <line x1="12" y1="21" x2="12" y2="12"></line>
+                <line x1="12" y1="8" x2="12" y2="3"></line>
+                <line x1="20" y1="21" x2="20" y2="16"></line>
+                <line x1="20" y1="12" x2="20" y2="3"></line>
+                <line x1="1" y1="14" x2="7" y2="14"></line>
+                <line x1="9" y1="8" x2="15" y2="8"></line>
+                <line x1="17" y1="16" x2="23" y2="16"></line>
+              </svg>
+              <span>Operação e Mapa</span>
+            </button>
+            <button
+              type="button"
+              class="settings-tab-btn"
+              role="tab"
+              aria-selected="false"
+              data-settings-tab="about"
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="10"></circle>
+                <line x1="12" y1="16" x2="12" y2="12"></line>
+                <line x1="12" y1="8" x2="12.01" y2="8"></line>
+              </svg>
+              <span>Sobre</span>
+            </button>
+          </aside>
+
+          <div class="settings-tabs-content">
+            <div class="settings-tab-panel" data-settings-panel="general">
+              <section class="crud-card settings-card">
+                <div class="settings-card-header">
+                  <h3>Matriz</h3>
+                </div>
+                <div id="hq-current-slot"></div>
+                <form id="hq-form" class="entity-form">
+                  <label class="metric-input">
+                    <span>Nome da Matriz</span>
                     <input
-                      id="hq-address"
+                      id="hq-name"
                       type="text"
-                      placeholder="Digite o CEP ou endereço"
-                      required
+                      placeholder="Ex: Matriz / CD Central"
+                      value="Matriz"
                     />
-                    <input
-                      id="hq-number"
-                      class="input-street-number"
-                      type="text"
-                      placeholder="Nº"
-                      title="Número"
-                    />
-                    <button
-                      type="button"
-                      id="hq-preview-btn"
-                      class="btn-icon-square"
-                      title="Localizar Matriz no mapa"
-                      aria-label="Localizar Matriz no mapa"
-                    >
-                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                        <polygon points="1 6 1 22 8 18 16 22 23 18 23 2 16 6 8 2 1 6"></polygon>
-                        <line x1="8" y1="2" x2="8" y2="18"></line>
-                        <line x1="16" y1="6" x2="16" y2="22"></line>
+                  </label>
+                  <div class="metric-input">
+                    <label for="hq-address"><span>CEP ou endereço da Matriz</span></label>
+                    <div class="address-field-row">
+                      <input
+                        id="hq-address"
+                        type="text"
+                        placeholder="Digite o CEP ou endereço"
+                        required
+                      />
+                      <input
+                        id="hq-number"
+                        class="input-street-number"
+                        type="text"
+                        placeholder="Nº"
+                        title="Número"
+                      />
+                      <button
+                        type="button"
+                        id="hq-preview-btn"
+                        class="btn-icon-square"
+                        title="Localizar Matriz no mapa"
+                        aria-label="Localizar Matriz no mapa"
+                      >
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                          <polygon points="1 6 1 22 8 18 16 22 23 18 23 2 16 6 8 2 1 6"></polygon>
+                          <line x1="8" y1="2" x2="8" y2="18"></line>
+                          <line x1="16" y1="6" x2="16" y2="22"></line>
+                        </svg>
+                      </button>
+                    </div>
+                  </div>
+                  <div id="hq-resolved-preview" class="resolved-address-box is-hidden"></div>
+                  <div class="settings-actions-right">
+                    <button type="submit" class="btn-primary-sm">Salvar Matriz</button>
+                  </div>
+                </form>
+              </section>
+
+              <section class="crud-card settings-card">
+                <div class="settings-card-header">
+                  <h3>Saída e Retorno Padrão</h3>
+                </div>
+                <div class="settings-endpoints-grid">
+                  <div class="settings-endpoint-field">
+                    <span class="endpoint-field-label">
+                      <i class="endpoint-dot endpoint-dot-start"></i>
+                      Início (Saída)
+                    </span>
+                    <button type="button" id="settings-start-btn" class="endpoint-trigger endpoint-trigger-full">
+                      <span id="settings-start-label">Matriz</span>
+                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4">
+                        <polyline points="6 9 12 15 18 9"></polyline>
+                      </svg>
+                    </button>
+                  </div>
+
+                  <div class="settings-endpoint-field">
+                    <span class="endpoint-field-label">
+                      <i class="endpoint-dot endpoint-dot-end"></i>
+                      Fim (Retorno)
+                    </span>
+                    <button type="button" id="settings-end-btn" class="endpoint-trigger endpoint-trigger-full">
+                      <span id="settings-end-label">Matriz</span>
+                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4">
+                        <polyline points="6 9 12 15 18 9"></polyline>
                       </svg>
                     </button>
                   </div>
                 </div>
-                <div id="hq-resolved-preview" class="resolved-address-box is-hidden"></div>
-                <div class="settings-actions-right">
-                  <button type="submit" class="btn-primary-sm">Salvar Matriz</button>
-                </div>
-              </form>
-            </section>
+              </section>
+            </div>
 
-            <section class="crud-card settings-card">
-              <div class="settings-card-header">
-                <h3>Operação e Diesel</h3>
-                <span id="fuel-saved-badge" class="fuel-saved-badge is-hidden">Salvo</span>
-              </div>
-              <form id="fuel-form" class="entity-form">
-                <div class="settings-ops-grid">
-                  <label class="metric-input">
-                    <span>Preço do Diesel</span>
-                    <div class="input-unit">
-                      <input id="fuel-price" type="number" step="any" min="0.01" value="6.20" />
-                      <em>R$/L</em>
-                    </div>
-                  </label>
-                  <label class="metric-input">
-                    <span>Consumo médio</span>
-                    <div class="input-unit">
-                      <input id="fuel-km-per-liter" type="number" step="any" min="0.1" value="3.5" />
-                      <em>km/L</em>
-                    </div>
-                  </label>
-                  <label class="metric-input">
-                    <span>Descarregamento / loja</span>
-                    <div class="input-unit">
-                      <input id="unloading-minutes" type="number" step="1" min="0" value="20" />
-                      <em>min</em>
-                    </div>
-                  </label>
-                  <label class="metric-input">
-                    <span>Capacidade padrão do veículo</span>
-                    <div class="input-unit">
-                      <input id="default-vehicle-capacity" type="number" step="1" min="1" value="2000" />
-                      <em>kg</em>
-                    </div>
-                  </label>
-                  <label class="metric-input">
-                    <span>Horário de saída padrão</span>
-                    <input id="default-departure-time" type="time" value="06:00" />
-                  </label>
-                  <label class="metric-input">
-                    <span>Cidade padrão do mapa</span>
-                    <div class="gmaps-autocomplete-wrap">
-                      <input
-                        id="default-map-city"
-                        type="text"
-                        autocomplete="off"
-                        placeholder="Buscar cidade (ex: Campinas, SP)"
-                        value="São Paulo, SP"
-                      />
-                      <div
-                        id="default-map-city-suggestions"
-                        class="gmaps-suggestions-menu is-hidden"
-                      ></div>
-                    </div>
-                  </label>
+            <div class="settings-tab-panel is-hidden" data-settings-panel="operation">
+              <section class="crud-card settings-card">
+                <div class="settings-card-header">
+                  <h3>Operação, Diesel e Mapa</h3>
+                  <span id="fuel-saved-badge" class="fuel-saved-badge is-hidden">Salvo</span>
                 </div>
-                <div class="settings-actions-right">
-                  <button type="submit" class="btn-primary-sm">Salvar</button>
-                </div>
-              </form>
-            </section>
-          </div>
+                <form id="fuel-form" class="entity-form">
+                  <div class="settings-ops-grid">
+                    <label class="metric-input">
+                      <span>Preço do Diesel</span>
+                      <div class="input-unit">
+                        <input id="fuel-price" type="number" step="any" min="0.01" value="6.20" />
+                        <em>R$/L</em>
+                      </div>
+                    </label>
+                    <label class="metric-input">
+                      <span>Consumo médio</span>
+                      <div class="input-unit">
+                        <input id="fuel-km-per-liter" type="number" step="any" min="0.1" value="3.5" />
+                        <em>km/L</em>
+                      </div>
+                    </label>
+                    <label class="metric-input">
+                      <span>Descarregamento / loja</span>
+                      <div class="input-unit">
+                        <input id="unloading-minutes" type="number" step="1" min="0" value="20" />
+                        <em>min</em>
+                      </div>
+                    </label>
+                    <label class="metric-input">
+                      <span>Capacidade padrão do veículo</span>
+                      <div class="input-unit">
+                        <input id="default-vehicle-capacity" type="number" step="1" min="1" value="2000" />
+                        <em>kg</em>
+                      </div>
+                    </label>
+                    <label class="metric-input">
+                      <span>Horário de saída padrão</span>
+                      <input id="default-departure-time" type="time" value="06:00" />
+                    </label>
+                    <label class="metric-input">
+                      <span>Cidade padrão do mapa</span>
+                      <div class="gmaps-autocomplete-wrap">
+                        <input
+                          id="default-map-city"
+                          type="text"
+                          autocomplete="off"
+                          placeholder="Buscar cidade (ex: Campinas, SP)"
+                          value="São Paulo, SP"
+                        />
+                        <div
+                          id="default-map-city-suggestions"
+                          class="gmaps-suggestions-menu is-hidden"
+                        ></div>
+                      </div>
+                    </label>
+                  </div>
+                  <div class="settings-actions-right">
+                    <button type="submit" class="btn-primary-sm">Salvar</button>
+                  </div>
+                </form>
+              </section>
+            </div>
 
-          <div class="settings-col">
-            <section class="crud-card settings-card">
-              <div class="settings-card-header">
-                <h3>Saída e Retorno Padrão</h3>
-              </div>
-              <div class="settings-endpoints-grid">
-                <div class="settings-endpoint-field">
-                  <span class="endpoint-field-label">
-                    <i class="endpoint-dot endpoint-dot-start"></i>
-                    Início (Saída)
-                  </span>
-                  <button type="button" id="settings-start-btn" class="endpoint-trigger endpoint-trigger-full">
-                    <span id="settings-start-label">Matriz</span>
-                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4">
-                      <polyline points="6 9 12 15 18 9"></polyline>
-                    </svg>
-                  </button>
+            <div class="settings-tab-panel is-hidden" data-settings-panel="about">
+              <section class="crud-card settings-card about-app-card">
+                <div class="settings-card-header">
+                  <h3>Sobre o aplicativo</h3>
+                  <span class="about-version-pill">v${APP_INFO.version}</span>
                 </div>
-
-                <div class="settings-endpoint-field">
-                  <span class="endpoint-field-label">
-                    <i class="endpoint-dot endpoint-dot-end"></i>
-                    Fim (Retorno)
-                  </span>
-                  <button type="button" id="settings-end-btn" class="endpoint-trigger endpoint-trigger-full">
-                    <span id="settings-end-label">Matriz</span>
-                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4">
-                      <polyline points="6 9 12 15 18 9"></polyline>
-                    </svg>
-                  </button>
+                <div class="about-app-hero">
+                  <div class="about-app-mark" aria-hidden="true">
+                    <img
+                      src="/app-icon.png"
+                      alt="${APP_INFO.name}"
+                      class="about-app-icon-img"
+                      draggable="false"
+                    />
+                  </div>
+                  <div class="about-app-copy">
+                    <strong class="about-app-name">${APP_INFO.name}</strong>
+                    <span class="about-app-tagline">${APP_INFO.tagline}</span>
+                  </div>
                 </div>
-              </div>
-            </section>
-
-            <section class="crud-card settings-card about-app-card">
-              <div class="settings-card-header">
-                <h3>Sobre o aplicativo</h3>
-                <span class="about-version-pill">v${APP_INFO.version}</span>
-              </div>
-              <div class="about-app-hero">
-                <div class="about-app-mark" aria-hidden="true">
-                  <img
-                    src="/app-icon.png"
-                    alt="${APP_INFO.name}"
-                    class="about-app-icon-img"
-                    draggable="false"
-                  />
+                <p class="about-app-desc">${APP_INFO.description}</p>
+                <div class="about-meta-grid">
+                  <div class="about-meta-item">
+                    <span class="about-meta-label">Versão</span>
+                    <strong class="about-meta-value">v${APP_INFO.version}</strong>
+                  </div>
+                  <div class="about-meta-item">
+                    <span class="about-meta-label">Plataforma</span>
+                    <strong class="about-meta-value">${APP_INFO.platform}</strong>
+                  </div>
+                  <div class="about-meta-item">
+                    <span class="about-meta-label">Roteirização</span>
+                    <strong class="about-meta-value">${APP_INFO.routingEngine}</strong>
+                  </div>
+                  <div class="about-meta-item">
+                    <span class="about-meta-label">Mapas</span>
+                    <strong class="about-meta-value">${APP_INFO.mapsEngine}</strong>
+                  </div>
                 </div>
-                <div class="about-app-copy">
-                  <strong class="about-app-name">${APP_INFO.name}</strong>
-                  <span class="about-app-tagline">${APP_INFO.tagline}</span>
-                </div>
-              </div>
-              <p class="about-app-desc">${APP_INFO.description}</p>
-              <div class="about-meta-grid">
-                <div class="about-meta-item">
-                  <span class="about-meta-label">Versão</span>
-                  <strong class="about-meta-value">v${APP_INFO.version}</strong>
-                </div>
-                <div class="about-meta-item">
-                  <span class="about-meta-label">Plataforma</span>
-                  <strong class="about-meta-value">${APP_INFO.platform}</strong>
-                </div>
-                <div class="about-meta-item">
-                  <span class="about-meta-label">Roteirização</span>
-                  <strong class="about-meta-value">${APP_INFO.routingEngine}</strong>
-                </div>
-                <div class="about-meta-item">
-                  <span class="about-meta-label">Mapas</span>
-                  <strong class="about-meta-value">${APP_INFO.mapsEngine}</strong>
-                </div>
-              </div>
-            </section>
+              </section>
+            </div>
           </div>
         </div>
       </div>
@@ -368,6 +425,15 @@ export class SettingsView {
   }
 
   private bindFormEvents(): void {
+    this.container
+      .querySelectorAll<HTMLButtonElement>('[data-settings-tab]')
+      .forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const tab = btn.dataset.settingsTab as SettingsSubTab | undefined;
+          if (tab) this.switchSubTab(tab);
+        });
+      });
+
     const form = document.getElementById('hq-form') as HTMLFormElement | null;
     const nameInput = document.getElementById('hq-name') as HTMLInputElement | null;
     const addressInput = document.getElementById('hq-address') as HTMLInputElement | null;
@@ -576,6 +642,26 @@ export class SettingsView {
         window.setTimeout(() => badge.classList.add('is-hidden'), 1800);
       }
     });
+  }
+
+  private switchSubTab(tab: SettingsSubTab): void {
+    this.activeSubTab = tab;
+    this.dropdown.close();
+
+    this.container
+      .querySelectorAll<HTMLButtonElement>('[data-settings-tab]')
+      .forEach((btn) => {
+        const isActive = btn.dataset.settingsTab === this.activeSubTab;
+        btn.classList.toggle('is-active', isActive);
+        btn.setAttribute('aria-selected', String(isActive));
+      });
+
+    this.container
+      .querySelectorAll<HTMLElement>('[data-settings-panel]')
+      .forEach((panel) => {
+        const isActive = panel.dataset.settingsPanel === this.activeSubTab;
+        panel.classList.toggle('is-hidden', !isActive);
+      });
   }
 
   private buildEndpointOptions(noneLabel: string): SelectOption[] {

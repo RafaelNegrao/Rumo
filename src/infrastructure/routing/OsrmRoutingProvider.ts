@@ -67,12 +67,19 @@ interface UrbanFrictionStats {
 
 const OSRM_BASE_URL = 'https://router.project-osrm.org/route/v1/driving';
 const OSRM_TABLE_BASE_URL = 'https://router.project-osrm.org/table/v1/driving';
-const OSRM_MAX_TABLE_WAYPOINTS = 95;
+const OSRM_MAX_TABLE_WAYPOINTS = 85;
+const OSRM_ROUTE_TIMEOUT_MS = 3800;
+const OSRM_TABLE_TIMEOUT_MS = 4500;
+const MAX_CONCURRENT_OSRM = 4;
 const URBAN_ROAD_DETOUR_FACTOR = 1.28;
 const FALLBACK_AVERAGE_SPEED_KMH = 45;
 
 export class OsrmRoutingProvider implements IRoutingProvider {
   private readonly osmSignalsClient = new OsmTrafficSignalsClient();
+  private readonly routeCache = new Map<string, RoutingResult>();
+  private activeRequests = 0;
+  private readonly waitQueue: Array<() => void> = [];
+  private osrmCooldownUntil = 0;
 
   public async calculateRoute(
     waypoints: ReadonlyArray<Waypoint>,
@@ -92,11 +99,48 @@ export class OsrmRoutingProvider implements IRoutingProvider {
       };
     }
 
-    try {
-      return await this.fetchOsrmRoute(waypoints, truckProfile, options);
-    } catch {
+    if (Date.now() < this.osrmCooldownUntil) {
       return this.buildFallbackRoute(waypoints, truckProfile);
     }
+
+    const cacheKey = `${waypoints.map((w) => `${w.coordinate.lat.toFixed(5)},${w.coordinate.lng.toFixed(5)}`).join('|')}::${truckProfile.weightTons.toFixed(2)}::${Boolean(options?.fetchExactTrafficLights)}`;
+    const cached = this.routeCache.get(cacheKey);
+    if (cached) {
+      return cached;
+    }
+
+    await this.acquireSlot();
+    try {
+      const result = await this.fetchOsrmRoute(waypoints, truckProfile, options);
+      if (this.routeCache.size > 400) {
+        this.routeCache.clear();
+      }
+      this.routeCache.set(cacheKey, result);
+      return result;
+    } catch {
+      return this.buildFallbackRoute(waypoints, truckProfile);
+    } finally {
+      this.releaseSlot();
+    }
+  }
+
+  private acquireSlot(): Promise<void> {
+    if (this.activeRequests < MAX_CONCURRENT_OSRM) {
+      this.activeRequests += 1;
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      this.waitQueue.push(() => {
+        this.activeRequests += 1;
+        resolve();
+      });
+    });
+  }
+
+  private releaseSlot(): void {
+    this.activeRequests = Math.max(0, this.activeRequests - 1);
+    const next = this.waitQueue.shift();
+    if (next) next();
   }
 
   public async calculatePairwiseMatrix(
@@ -108,11 +152,14 @@ export class OsrmRoutingProvider implements IRoutingProvider {
       return { size: 0, distancesKm: [], durationsMinutes: [] };
     }
 
-    if (size <= OSRM_MAX_TABLE_WAYPOINTS) {
+    if (size <= OSRM_MAX_TABLE_WAYPOINTS && Date.now() >= this.osrmCooldownUntil) {
+      await this.acquireSlot();
       try {
         return await this.fetchOsrmPairwiseMatrix(waypoints, truckProfile);
       } catch {
         // Fall back to road-adjusted geometric matrix below
+      } finally {
+        this.releaseSlot();
       }
     }
 
@@ -128,8 +175,21 @@ export class OsrmRoutingProvider implements IRoutingProvider {
       .join(';');
 
     const url = `${OSRM_TABLE_BASE_URL}/${coordsPath}?annotations=distance,duration`;
-    const response = await fetch(url);
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), OSRM_TABLE_TIMEOUT_MS);
+    let response: Response;
+    try {
+      response = await fetch(url, { signal: controller.signal });
+    } catch (err) {
+      this.osrmCooldownUntil = Date.now() + 8000;
+      throw err;
+    } finally {
+      window.clearTimeout(timer);
+    }
     if (!response.ok) {
+      if (response.status === 429 || response.status >= 500) {
+        this.osrmCooldownUntil = Date.now() + 8000;
+      }
       throw new Error(`OSRM Table API status ${response.status}`);
     }
 
@@ -212,8 +272,21 @@ export class OsrmRoutingProvider implements IRoutingProvider {
       .join(';');
 
     const url = `${OSRM_BASE_URL}/${coordsPath}?overview=full&geometries=geojson&annotations=speed&steps=true&alternatives=true`;
-    const response = await fetch(url);
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), OSRM_ROUTE_TIMEOUT_MS);
+    let response: Response;
+    try {
+      response = await fetch(url, { signal: controller.signal });
+    } catch (err) {
+      this.osrmCooldownUntil = Date.now() + 6000;
+      throw err;
+    } finally {
+      window.clearTimeout(timer);
+    }
     if (!response.ok) {
+      if (response.status === 429 || response.status >= 500) {
+        this.osrmCooldownUntil = Date.now() + 6000;
+      }
       throw new Error(`Routing API status ${response.status}`);
     }
 
