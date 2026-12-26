@@ -47,6 +47,7 @@ const FLOW_DASH_FRAMES: ReadonlyArray<number[]> = [
 
 export class MapView {
   private readonly map: maplibregl.Map;
+  private defaultCenter: [number, number] = DEFAULT_CENTER;
   private markers: Marker[] = [];
   private alertMarkers: Marker[] = [];
   private currentWaypoints: ReadonlyArray<Waypoint> = [];
@@ -173,6 +174,21 @@ export class MapView {
     this.eventBus.on('map:layers-changed', ({ layers }) => {
       this.layers = layers;
       this.applyLayerOptions();
+    });
+
+    this.eventBus.on('settings:changed', ({ settings }) => {
+      const nextCenter = settings.defaultMapCenter.toLngLat();
+      const changed =
+        Math.abs(nextCenter[0] - this.defaultCenter[0]) > 1e-5 ||
+        Math.abs(nextCenter[1] - this.defaultCenter[1]) > 1e-5;
+      this.defaultCenter = nextCenter;
+      if (
+        changed &&
+        !this.currentRoute &&
+        this.currentWaypoints.length === 0
+      ) {
+        this.map.jumpTo({ center: this.defaultCenter, zoom: DEFAULT_ZOOM });
+      }
     });
   }
 

@@ -185,17 +185,24 @@ export class HomeAnalyticsCalculator {
           baselineDistanceKm += route.totalDistanceKm;
         }
 
-        const driverKey = route.driverId ?? `name:${route.driverName}`;
-        const existingDriver = driverStats.get(driverKey) ?? {
-          name: route.driverName || 'Sem motorista',
-          routes: 0,
-          deliveries: 0,
-          distanceKm: 0,
-        };
-        existingDriver.routes += 1;
-        existingDriver.deliveries += route.storeIds.length;
-        existingDriver.distanceKm += route.totalDistanceKm;
-        driverStats.set(driverKey, existingDriver);
+        const driverName = route.driverName?.trim() ?? '';
+        if (
+          driverName &&
+          driverName !== 'Sem motorista' &&
+          driverName !== 'Motorista não definido'
+        ) {
+          const driverKey = route.driverId ?? `name:${driverName}`;
+          const existingDriver = driverStats.get(driverKey) ?? {
+            name: driverName,
+            routes: 0,
+            deliveries: 0,
+            distanceKm: 0,
+          };
+          existingDriver.routes += 1;
+          existingDriver.deliveries += route.storeIds.length;
+          existingDriver.distanceKm += route.totalDistanceKm;
+          driverStats.set(driverKey, existingDriver);
+        }
 
         route.storeIds.forEach((storeId, idx) => {
           const storeName =
@@ -360,9 +367,9 @@ export class HomeAnalyticsCalculator {
       label: stat.name,
       subtitle:
         stat.weightKg > 0
-          ? `${Math.round(stat.weightKg).toLocaleString('pt-BR')} kg acumulados`
-          : 'Sem peso registrado',
-      primaryValue: `${stat.deliveries} ${stat.deliveries === 1 ? 'vez' : 'vezes'}`,
+          ? `${Math.round(stat.weightKg).toLocaleString('pt-BR')} kg`
+          : '—',
+      primaryValue: `${stat.deliveries}x`,
       secondaryValue: '',
       ratio: stat.deliveries / maxDeliveries,
     }));
@@ -391,19 +398,19 @@ export class HomeAnalyticsCalculator {
     const total = Math.max(1, stores.length);
     return [
       {
-        region: 'Capital e Grande SP',
+        region: 'Grande SP',
         count: counts.metro,
         percent: Math.round((counts.metro / total) * 100),
         colorClass: 'is-metro',
       },
       {
-        region: 'Interior de SP',
+        region: 'Interior',
         count: counts.interior,
         percent: Math.round((counts.interior / total) * 100),
         colorClass: 'is-interior',
       },
       {
-        region: 'Litoral de SP',
+        region: 'Litoral',
         count: counts.litoral,
         percent: Math.round((counts.litoral / total) * 100),
         colorClass: 'is-litoral',

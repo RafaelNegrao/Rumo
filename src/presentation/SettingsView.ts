@@ -3,6 +3,7 @@ import { AppEvents } from '../core/events/AppEvents';
 import { EventBus } from '../core/events/EventBus';
 import { AppSettings } from '../domain/models/AppSettings';
 import { Store } from '../domain/models/Store';
+import { BrazilianCityCatalog } from '../infrastructure/geocoding/BrazilianCityCatalog';
 import { SearchableDropdown, SelectOption } from './components/SearchableSelect';
 
 const PREVIEW_DEBOUNCE_MS = 650;
@@ -10,6 +11,7 @@ const PREVIEW_DEBOUNCE_MS = 650;
 export class SettingsView {
   private readonly container: HTMLElement;
   private readonly dropdown = new SearchableDropdown();
+  private readonly cityCatalog = new BrazilianCityCatalog();
   private settings: AppSettings = AppSettings.createDefault();
   private stores: ReadonlyArray<Store> = [];
   private globalStartId = 'headquarters';
@@ -165,6 +167,22 @@ export class SettingsView {
                     <span>Horário de saída padrão</span>
                     <input id="default-departure-time" type="time" value="06:00" />
                   </label>
+                  <label class="metric-input">
+                    <span>Cidade padrão do mapa</span>
+                    <div class="gmaps-autocomplete-wrap">
+                      <input
+                        id="default-map-city"
+                        type="text"
+                        autocomplete="off"
+                        placeholder="Buscar cidade (ex: Campinas, SP)"
+                        value="São Paulo, SP"
+                      />
+                      <div
+                        id="default-map-city-suggestions"
+                        class="gmaps-suggestions-menu is-hidden"
+                      ></div>
+                    </div>
+                  </label>
                 </div>
                 <div class="settings-actions-right">
                   <button type="submit" class="btn-primary-sm">Salvar</button>
@@ -279,8 +297,15 @@ export class SettingsView {
             id="hq-clear-btn"
             class="entity-delete"
             title="Remover Matriz"
+            aria-label="Remover Matriz"
           >
-            &times;
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="3 6 5 6 21 6"></polyline>
+              <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path>
+              <path d="M10 11v6"></path>
+              <path d="M14 11v6"></path>
+              <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"></path>
+            </svg>
           </button>
         </div>
       </div>
@@ -323,6 +348,9 @@ export class SettingsView {
     const departureInput = document.getElementById(
       'default-departure-time'
     ) as HTMLInputElement | null;
+    const mapCityInput = document.getElementById(
+      'default-map-city'
+    ) as HTMLInputElement | null;
     if (priceInput) priceInput.value = String(this.settings.dieselPricePerLiter);
     if (kmInput) kmInput.value = String(this.settings.truckKmPerLiter);
     if (unloadInput) {
@@ -333,6 +361,9 @@ export class SettingsView {
     }
     if (departureInput) {
       departureInput.value = this.settings.defaultDepartureTime;
+    }
+    if (mapCityInput) {
+      mapCityInput.value = this.settings.defaultMapCity;
     }
   }
 
@@ -429,6 +460,69 @@ export class SettingsView {
         });
       });
 
+    const mapCityInput = document.getElementById(
+      'default-map-city'
+    ) as HTMLInputElement | null;
+    const mapCityMenu = document.getElementById('default-map-city-suggestions');
+
+    const hideCitySuggestions = (): void => {
+      mapCityMenu?.classList.add('is-hidden');
+    };
+
+    const showCitySuggestions = async (query: string): Promise<void> => {
+      if (!mapCityMenu) return;
+      const matches = await this.cityCatalog.search(query, 8);
+      if (matches.length === 0) {
+        mapCityMenu.classList.add('is-hidden');
+        return;
+      }
+      mapCityMenu.innerHTML = matches
+        .map(
+          (city) => `
+          <button
+            type="button"
+            class="gmaps-suggestion-item"
+            data-city-option="${this.escapeHtml(city)}"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path>
+              <circle cx="12" cy="10" r="3"></circle>
+            </svg>
+            <span class="gmaps-suggestion-text">
+              <strong>${this.escapeHtml(city)}</strong>
+            </span>
+          </button>`
+        )
+        .join('');
+      mapCityMenu.classList.remove('is-hidden');
+
+      mapCityMenu
+        .querySelectorAll<HTMLButtonElement>('[data-city-option]')
+        .forEach((btn) => {
+          btn.addEventListener('mousedown', (event) => {
+            event.preventDefault();
+            const chosen = btn.dataset.cityOption;
+            if (chosen && mapCityInput) {
+              mapCityInput.value = chosen;
+            }
+            hideCitySuggestions();
+          });
+        });
+    };
+
+    mapCityInput?.addEventListener('focus', () => {
+      void showCitySuggestions(mapCityInput.value);
+    });
+    mapCityInput?.addEventListener('input', () => {
+      void showCitySuggestions(mapCityInput.value);
+    });
+    mapCityInput?.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') hideCitySuggestions();
+    });
+    mapCityInput?.addEventListener('blur', () => {
+      window.setTimeout(hideCitySuggestions, 120);
+    });
+
     const fuelForm = document.getElementById('fuel-form') as HTMLFormElement | null;
     fuelForm?.addEventListener('submit', (event) => {
       event.preventDefault();
@@ -456,6 +550,10 @@ export class SettingsView {
             'default-departure-time'
           ) as HTMLInputElement | null
         )?.value.trim() || '06:00';
+      const defaultMapCity =
+        (
+          document.getElementById('default-map-city') as HTMLInputElement | null
+        )?.value.trim() || 'São Paulo, SP';
       if (!Number.isFinite(price) || price <= 0) return;
       if (!Number.isFinite(kmPerLiter) || kmPerLiter <= 0) return;
       if (!Number.isFinite(unloadingMinutes) || unloadingMinutes < 0) return;
@@ -469,6 +567,7 @@ export class SettingsView {
         unloadingMinutesPerStore: unloadingMinutes,
         defaultVehicleCapacityKg: Math.round(defaultVehicleCapacityKg),
         defaultDepartureTime,
+        defaultMapCity,
       });
 
       const badge = document.getElementById('fuel-saved-badge');

@@ -10,6 +10,13 @@ import { Waypoint } from '../domain/models/Waypoint';
 import { BrazilianAddressFormatter } from '../infrastructure/geocoding/BrazilianAddressFormatter';
 
 const DEFAULT_DEPARTURE_STATE_KEY = 'default-departure-time';
+const DEFAULT_MAP_CITY_STATE_KEY = 'default-map-city';
+
+interface SavedMapCityState {
+  city: string;
+  lat: number;
+  lng: number;
+}
 
 interface HqPreviewSnapshot {
   cacheKey: string;
@@ -31,11 +38,26 @@ export class SettingsController {
     private readonly stateStore: IKeyValueStore
   ) {
     const stored = this.repository.getAll();
-    const baseSettings = stored[0] ?? AppSettings.createDefault();
+    let hydrated = stored[0] ?? AppSettings.createDefault();
     const savedDeparture = this.stateStore.get<string>(DEFAULT_DEPARTURE_STATE_KEY);
-    this.settings = savedDeparture
-      ? baseSettings.withDepartureTime(savedDeparture)
-      : baseSettings;
+    if (savedDeparture) {
+      hydrated = hydrated.withDepartureTime(savedDeparture);
+    }
+    const savedMapCity = this.stateStore.get<SavedMapCityState>(
+      DEFAULT_MAP_CITY_STATE_KEY
+    );
+    if (
+      savedMapCity &&
+      typeof savedMapCity.city === 'string' &&
+      typeof savedMapCity.lat === 'number' &&
+      typeof savedMapCity.lng === 'number'
+    ) {
+      hydrated = hydrated.withDefaultMapCity(
+        savedMapCity.city,
+        new Coordinate(savedMapCity.lat, savedMapCity.lng)
+      );
+    }
+    this.settings = hydrated;
     this.registerEventListeners();
   }
 
@@ -73,20 +95,16 @@ export class SettingsController {
         unloadingMinutesPerStore,
         defaultVehicleCapacityKg,
         defaultDepartureTime,
+        defaultMapCity,
       }) => {
-        this.settings = this.settings.withOperationConfig(
+        void this.saveOperationSettings({
           dieselPricePerLiter,
           truckKmPerLiter,
           unloadingMinutesPerStore,
           defaultVehicleCapacityKg,
-          defaultDepartureTime
-        );
-        this.repository.saveAll([this.settings]);
-        this.stateStore.set(
-          DEFAULT_DEPARTURE_STATE_KEY,
-          this.settings.defaultDepartureTime
-        );
-        this.eventBus.emit('settings:changed', { settings: this.settings });
+          defaultDepartureTime,
+          defaultMapCity,
+        });
       }
     );
 
@@ -104,6 +122,53 @@ export class SettingsController {
         waypoints: [new Waypoint('hq-preview', this.lastPreview.label, coordinate)],
       });
     });
+  }
+
+  private async saveOperationSettings(params: {
+    dieselPricePerLiter: number;
+    truckKmPerLiter: number;
+    unloadingMinutesPerStore: number;
+    defaultVehicleCapacityKg: number;
+    defaultDepartureTime: string;
+    defaultMapCity: string;
+  }): Promise<void> {
+    const trimmedCity = params.defaultMapCity.trim() || this.settings.defaultMapCity;
+    const cityChanged =
+      trimmedCity.toLowerCase() !== this.settings.defaultMapCity.toLowerCase();
+
+    let nextCenter = this.settings.defaultMapCenter;
+    if (cityChanged) {
+      try {
+        const resolved = await this.geocoder.search(trimmedCity);
+        if (resolved?.coordinate) {
+          nextCenter = resolved.coordinate;
+        }
+      } catch {
+        // Keep previous center if geocoding fails
+      }
+    }
+
+    this.settings = this.settings
+      .withOperationConfig(
+        params.dieselPricePerLiter,
+        params.truckKmPerLiter,
+        params.unloadingMinutesPerStore,
+        params.defaultVehicleCapacityKg,
+        params.defaultDepartureTime
+      )
+      .withDefaultMapCity(trimmedCity, nextCenter);
+
+    this.repository.saveAll([this.settings]);
+    this.stateStore.set(
+      DEFAULT_DEPARTURE_STATE_KEY,
+      this.settings.defaultDepartureTime
+    );
+    this.stateStore.set<SavedMapCityState>(DEFAULT_MAP_CITY_STATE_KEY, {
+      city: this.settings.defaultMapCity,
+      lat: this.settings.defaultMapCenter.lat,
+      lng: this.settings.defaultMapCenter.lng,
+    });
+    this.eventBus.emit('settings:changed', { settings: this.settings });
   }
 
   private async saveHeadquarters(

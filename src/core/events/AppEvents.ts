@@ -216,7 +216,12 @@ export interface AppEvents {
     existingDiesel: number;
   };
   'itinerary:load-requested': { itineraryId: string };
-  'itinerary:loaded': { itineraryId: string; date: string };
+  'itinerary:loaded': {
+    itineraryId: string;
+    date: string;
+    historicalDriverNames?: Record<string, string>;
+    historicalStoreNames?: Record<string, string>;
+  };
   'itinerary:delete-confirmation-needed': {
     itineraryId: string;
     date: string;
@@ -262,6 +267,11 @@ export interface AppEvents {
     streetNumber: string;
     receivingStartTime: string;
   };
+  'store:delete-confirmation-needed': {
+    storeId: string;
+    name: string;
+    address: string;
+  };
   'store:delete-requested': { storeId: string };
   'stores:changed': { stores: ReadonlyArray<Store> };
   'driver:origin-preview-requested': {
@@ -290,6 +300,11 @@ export interface AppEvents {
     originNumber: string;
     departureTime: string;
   };
+  'driver:delete-confirmation-needed': {
+    driverId: string;
+    name: string;
+    plate: string;
+  };
   'driver:delete-requested': { driverId: string };
   'drivers:changed': {
     drivers: ReadonlyArray<Driver>;
@@ -313,6 +328,7 @@ export interface AppEvents {
     unloadingMinutesPerStore: number;
     defaultVehicleCapacityKg: number;
     defaultDepartureTime: string;
+    defaultMapCity: string;
   };
   'settings:changed': { settings: AppSettings };
   'app:error': { message: string };

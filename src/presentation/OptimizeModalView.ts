@@ -24,6 +24,7 @@ export class OptimizeModalView {
   private dailyOrders: ReadonlyArray<DailyOrderItem> = [];
   private selectedDate = new Date().toISOString().slice(0, 10);
   private defaultVehicleCapacityKg = 2000;
+  private matrixDriverRowsCount = 0;
   private vehicleCount = 1;
   private hasCustomVehicleCount = false;
   private isOptimizing = false;
@@ -68,11 +69,21 @@ export class OptimizeModalView {
     this.eventBus.on(
       'matrix:changed',
       ({
+        rows,
         redistributeAcrossDrivers,
         optimizationPriority,
         respectReceivingHours,
         optimizingRowIds,
       }) => {
+        const hasDefinedMatrix =
+          rows.length > 1 ||
+          rows.some(
+            (row) => Boolean(row.driverId) || row.getFilledStoreIds().length > 0
+          );
+        this.matrixDriverRowsCount = hasDefinedMatrix ? rows.length : 0;
+        if (!this.hasCustomVehicleCount) {
+          this.vehicleCount = this.resolveDefaultVehicleCount();
+        }
         this.redistributeAcrossDrivers = redistributeAcrossDrivers;
         this.optimizationPriority = optimizationPriority;
         this.respectReceivingHours = respectReceivingHours;
@@ -86,7 +97,7 @@ export class OptimizeModalView {
     this.eventBus.on('matrix:daily-orders-changed', ({ orders }) => {
       this.dailyOrders = orders;
       if (!this.hasCustomVehicleCount) {
-        this.vehicleCount = this.estimateRequiredVehicles(orders);
+        this.vehicleCount = this.resolveDefaultVehicleCount();
       }
       if (this.popoverEl) {
         this.updateOrdersSummaryOnly();
@@ -96,17 +107,28 @@ export class OptimizeModalView {
     this.eventBus.on('settings:changed', ({ settings }) => {
       this.defaultVehicleCapacityKg = settings.defaultVehicleCapacityKg;
       if (!this.hasCustomVehicleCount) {
-        this.vehicleCount = this.estimateRequiredVehicles(this.dailyOrders);
+        this.vehicleCount = this.resolveDefaultVehicleCount();
       }
     });
 
     this.eventBus.on('itinerary:loaded', ({ date }) => {
       this.selectedDate = date;
+      this.hasCustomVehicleCount = false;
+      this.vehicleCount = this.resolveDefaultVehicleCount();
     });
 
     this.eventBus.on('matrix:date-changed', ({ date }) => {
       this.selectedDate = date;
+      this.hasCustomVehicleCount = false;
+      this.vehicleCount = this.resolveDefaultVehicleCount();
     });
+  }
+
+  private resolveDefaultVehicleCount(): number {
+    if (this.matrixDriverRowsCount > 0) {
+      return this.matrixDriverRowsCount;
+    }
+    return this.estimateRequiredVehicles(this.dailyOrders);
   }
 
   private estimateRequiredVehicles(

@@ -66,6 +66,12 @@ export class StoresView {
 
     this.eventBus.on('stores:changed', ({ stores }) => {
       this.stores = stores;
+      if (
+        this.editingStoreId &&
+        !stores.some((s) => s.id === this.editingStoreId)
+      ) {
+        this.exitEditMode();
+      }
       this.renderListOnly();
     });
 
@@ -149,7 +155,7 @@ export class StoresView {
                   </svg>
                   <input
                     id="store-gmaps-search"
-                    type="search"
+                    type="text"
                     autocomplete="off"
                     class="entity-search-input gmaps-search-input"
                     placeholder="Ex: Estrada de Cabreúva, 42 ou Supermercado..."
@@ -179,19 +185,6 @@ export class StoresView {
                   title="Número do imóvel"
                 />
               </label>
-              <button
-                type="button"
-                id="store-preview-btn"
-                class="btn-icon-square store-preview-aligned"
-                title="Localizar no mapa"
-                aria-label="Localizar no mapa"
-              >
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <polygon points="1 6 1 22 8 18 16 22 23 18 23 2 16 6 8 2 1 6"></polygon>
-                  <line x1="8" y1="2" x2="8" y2="18"></line>
-                  <line x1="16" y1="6" x2="16" y2="22"></line>
-                </svg>
-              </button>
             </div>
 
             <label class="metric-input">
@@ -293,6 +286,11 @@ export class StoresView {
 
     const slot = document.getElementById('stores-list-slot');
     if (!slot) return;
+    const prevList = slot.querySelector<HTMLElement>('.entity-list');
+    const prevCard = slot.closest<HTMLElement>('.crud-list-card');
+    const savedSlotScroll = slot.scrollTop;
+    const savedListScroll = prevList?.scrollTop ?? 0;
+    const savedCardScroll = prevCard?.scrollTop ?? 0;
 
     if (this.stores.length === 0) {
       slot.innerHTML = `
@@ -320,7 +318,7 @@ export class StoresView {
         const isEditing = store.id === this.editingStoreId;
 
         return `
-        <li class="entity-card ${isEditing ? 'is-editing' : ''}">
+        <li class="entity-card ${isEditing ? 'is-editing' : ''}" data-store-card-id="${store.id}">
           <div class="entity-info">
             <div class="entity-title-row">
               <strong class="entity-title">${this.escapeHtml(store.name)}</strong>
@@ -355,8 +353,15 @@ export class StoresView {
               class="entity-delete"
               data-delete-store-id="${store.id}"
               title="Excluir loja"
+              aria-label="Excluir loja"
             >
-              &times;
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="3 6 5 6 21 6"></polyline>
+                <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path>
+                <path d="M10 11v6"></path>
+                <path d="M14 11v6"></path>
+                <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"></path>
+              </svg>
             </button>
           </div>
         </li>`;
@@ -364,6 +369,10 @@ export class StoresView {
       .join('');
 
     slot.innerHTML = `<ul class="entity-list">${items}</ul>`;
+    slot.scrollTop = savedSlotScroll;
+    const nextList = slot.querySelector<HTMLElement>('.entity-list');
+    if (nextList) nextList.scrollTop = savedListScroll;
+    if (prevCard) prevCard.scrollTop = savedCardScroll;
 
     slot
       .querySelectorAll<HTMLButtonElement>('[data-edit-store-id]')
@@ -384,8 +393,13 @@ export class StoresView {
         button.addEventListener('click', () => {
           const storeId = button.dataset.deleteStoreId;
           if (!storeId) return;
-          if (this.editingStoreId === storeId) this.exitEditMode();
-          this.eventBus.emit('store:delete-requested', { storeId });
+          const store = this.stores.find((s) => s.id === storeId);
+          if (!store) return;
+          this.eventBus.emit('store:delete-confirmation-needed', {
+            storeId: store.id,
+            name: store.name,
+            address: store.address,
+          });
         });
       });
   }
@@ -461,12 +475,25 @@ export class StoresView {
 
     this.renderDriverHistoryForStore(store.id);
 
-    this.renderListOnly();
+    this.syncEditingHighlightInPlace();
     this.eventBus.emit('store:editing-changed', {
       isEditing: true,
       storeId: store.id,
     });
-    nameInput?.focus();
+    nameInput?.focus({ preventScroll: true });
+  }
+
+  private syncEditingHighlightInPlace(): void {
+    const slot = document.getElementById('stores-list-slot');
+    if (!slot) return;
+    slot
+      .querySelectorAll<HTMLElement>('[data-store-card-id]')
+      .forEach((card) => {
+        card.classList.toggle(
+          'is-editing',
+          card.dataset.storeCardId === this.editingStoreId
+        );
+      });
   }
 
   private exitEditMode(): void {

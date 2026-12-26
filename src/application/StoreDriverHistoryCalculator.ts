@@ -44,15 +44,17 @@ export class StoreDriverHistoryCalculator {
 
   private resolveDriverName(
     driverId: string | null,
-    fallbackName: string,
+    savedDriverName: string,
     drivers: ReadonlyArray<Driver>
   ): string | null {
+    const cleanSaved = savedDriverName.trim();
+    if (cleanSaved && !IGNORED_DRIVER_NAMES.has(cleanSaved)) {
+      return cleanSaved;
+    }
     if (driverId) {
       const matched = drivers.find((d) => d.id === driverId);
       if (matched?.name.trim()) return matched.name.trim();
     }
-    const clean = fallbackName.trim();
-    if (!clean || IGNORED_DRIVER_NAMES.has(clean)) return null;
-    return clean;
+    return null;
   }
 }

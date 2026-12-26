@@ -62,7 +62,7 @@ export class RouteMatrixController {
   private redistributeAcrossDrivers = false;
   private optimizationPriority: OptimizationPriority = 'balanced';
   private respectReceivingHours = true;
-  private isMatrixDirty = false;
+  private cleanMatrixSnapshot = '';
   private drivers: ReadonlyArray<Driver> = [];
   private stores: ReadonlyArray<Store> = [];
   private dailyOrders: DailyOrderItem[] = [];
@@ -128,6 +128,7 @@ export class RouteMatrixController {
     if (savedRespectHours === false || savedRespectHours === 'false') {
       this.respectReceivingHours = false;
     }
+    this.markMatrixClean();
     this.registerEventListeners();
   }
 
@@ -449,7 +450,6 @@ export class RouteMatrixController {
           return row.withEntries(nextEntries, this.columnCount);
         });
         this.rowTrials.delete(rowId);
-        this.isMatrixDirty = true;
         this.matrixRepository.saveAll(this.rows);
         this.syncRowAfterEdit(rowId);
       }
@@ -474,7 +474,6 @@ export class RouteMatrixController {
             ? row.withWeightAtFilledIndex(storeIndex, weightKg)
             : row
         );
-        this.isMatrixDirty = true;
         this.matrixRepository.saveAll(this.rows);
         this.emitMatrixState();
       }
@@ -613,7 +612,7 @@ export class RouteMatrixController {
       const hasContent = this.rows.some(
         (row) => row.driverId || row.getFilledStoreIds().length > 0
       );
-      if (currentDate && this.isMatrixDirty && hasContent) {
+      if (currentDate && this.hasUnsavedMatrixChanges() && hasContent) {
         this.eventBus.emit('itinerary:unsaved-changes-confirmation-needed', {
           currentDate,
           targetDate,
@@ -869,7 +868,6 @@ export class RouteMatrixController {
   }
 
   private syncRowAfterEdit(rowId: string, secondaryRowId?: string): void {
-    this.isMatrixDirty = true;
     this.emitMatrixState();
 
     const affectedIds = secondaryRowId && secondaryRowId !== rowId
@@ -974,15 +972,31 @@ export class RouteMatrixController {
     this.rowMetrics.clear();
     this.rowTrials.clear();
 
+    const historicalDriverNames: Record<string, string> = {};
+    const historicalStoreNames: Record<string, string> = {};
+
     this.rows = itinerary.routes.map((route) => {
-      const entries = route.storeIds.map((storeId, idx) => ({
-        storeId,
-        weightKg: route.storeWeights?.[idx] ?? null,
-      }));
+      const entries = route.storeIds.map((storeId, idx) => {
+        if (route.storeNames[idx]) {
+          historicalStoreNames[storeId] = route.storeNames[idx];
+        }
+        return {
+          storeId,
+          weightKg: route.storeWeights?.[idx] ?? null,
+        };
+      });
       const assignment = DriverRouteAssignment.createEmpty(
         this.columnCount,
         route.driverId
       ).withEntries(entries, this.columnCount);
+
+      if (
+        route.driverName &&
+        route.driverName !== 'Sem motorista' &&
+        route.driverName !== 'Motorista não definido'
+      ) {
+        historicalDriverNames[assignment.id] = route.driverName;
+      }
 
       if (route.trials && route.trials.length > 0) {
         this.rowTrials.set(assignment.id, route.trials);
@@ -1009,13 +1023,15 @@ export class RouteMatrixController {
 
     this.activeRowId = null;
     this.isMapOpen = false;
-    this.isMatrixDirty = false;
+    this.markMatrixClean();
     this.matrixRepository.saveAll(this.rows);
     this.emitMatrixState();
     this.emitMapVisibility();
     this.eventBus.emit('itinerary:loaded', {
       itineraryId: itinerary.id,
       date: itinerary.date,
+      historicalDriverNames,
+      historicalStoreNames,
     });
     this.eventBus.emit('matrix:date-changed', {
       date: itinerary.date,
@@ -1039,7 +1055,7 @@ export class RouteMatrixController {
     );
     this.activeRowId = null;
     this.isMapOpen = false;
-    this.isMatrixDirty = false;
+    this.markMatrixClean();
     this.matrixRepository.saveAll(this.rows);
     this.emitMatrixState();
     this.emitMapVisibility();
@@ -1204,7 +1220,6 @@ export class RouteMatrixController {
         return row.withEntries(entriesWithWeights, this.columnCount);
       });
 
-      this.isMatrixDirty = true;
       this.matrixRepository.saveAll(this.rows);
 
       const unassignedRowIds = rowIds.filter((id) => !assignmentMap.has(id));
@@ -1301,7 +1316,6 @@ export class RouteMatrixController {
         ? item.withOrderedStores(bestTrial.storeIds, this.columnCount)
         : item
     );
-    this.isMatrixDirty = true;
     this.matrixRepository.saveAll(this.rows);
 
     const updatedRow = this.rows.find((item) => item.id === rowId);
@@ -1696,7 +1710,7 @@ export class RouteMatrixController {
     const remaining = this.itineraries.filter((item) => item.date !== date);
     this.itineraries = [itinerary, ...remaining];
     this.itineraryRepository.saveAll(this.itineraries);
-    this.isMatrixDirty = false;
+    this.markMatrixClean();
     this.emitMatrixState();
     this.emitItinerariesState();
     this.eventBus.emit('itinerary:saved', {
@@ -1835,7 +1849,6 @@ export class RouteMatrixController {
           : item
       );
 
-      this.isMatrixDirty = true;
       this.matrixRepository.saveAll(this.rows);
 
       const updatedRow = this.rows.find((r) => r.id === rowId);
@@ -2470,9 +2483,28 @@ export class RouteMatrixController {
   }
 
   private persistAndEmit(): void {
-    this.isMatrixDirty = true;
     this.matrixRepository.saveAll(this.rows);
     this.emitMatrixState();
+  }
+
+  private markMatrixClean(): void {
+    this.cleanMatrixSnapshot = this.buildMatrixContentSignature();
+  }
+
+  private hasUnsavedMatrixChanges(): boolean {
+    return this.buildMatrixContentSignature() !== this.cleanMatrixSnapshot;
+  }
+
+  private buildMatrixContentSignature(): string {
+    return this.rows
+      .map((row) => {
+        const entries = row
+          .getFilledEntries()
+          .map((entry) => `${entry.storeId}:${entry.weightKg ?? ''}`)
+          .join(',');
+        return `${row.driverId ?? ''}|${entries}`;
+      })
+      .join(';;');
   }
 
   private emitMatrixState(): void {
@@ -2491,7 +2523,7 @@ export class RouteMatrixController {
       redistributeAcrossDrivers: this.redistributeAcrossDrivers,
       optimizationPriority: this.optimizationPriority,
       respectReceivingHours: this.respectReceivingHours,
-      isDirty: this.isMatrixDirty,
+      isDirty: this.hasUnsavedMatrixChanges(),
     });
   }
 

@@ -30,6 +30,30 @@ export class NotificationView {
     );
 
     this.eventBus.on(
+      'store:delete-confirmation-needed',
+      ({ storeId, name, address }) => {
+        this.showEntityDeletePrompt({
+          title: `Apagar loja "${name}"?`,
+          description: `${address ? `${address}. ` : ''}Itinerários já salvos no histórico permanecem intactos.`,
+          onConfirm: () =>
+            this.eventBus.emit('store:delete-requested', { storeId }),
+        });
+      }
+    );
+
+    this.eventBus.on(
+      'driver:delete-confirmation-needed',
+      ({ driverId, name, plate }) => {
+        this.showEntityDeletePrompt({
+          title: `Apagar motorista "${name}"?`,
+          description: `${plate ? `Placa ${plate}. ` : ''}Itinerários já salvos no histórico permanecem intactos.`,
+          onConfirm: () =>
+            this.eventBus.emit('driver:delete-requested', { driverId }),
+        });
+      }
+    );
+
+    this.eventBus.on(
       'itinerary:unsaved-changes-confirmation-needed',
       ({ currentDate, targetDate }) => {
         this.showUnsavedChangesPrompt(currentDate, targetDate);
@@ -180,6 +204,61 @@ export class NotificationView {
     document.body.appendChild(banner);
     this.activeBanner = banner;
     window.addEventListener('keydown', this.handleKeyDown);
+  }
+
+  private showEntityDeletePrompt(params: {
+    title: string;
+    description: string;
+    onConfirm: () => void;
+  }): void {
+    this.dismiss();
+
+    const banner = document.createElement('div');
+    banner.className = 'app-notification';
+    banner.setAttribute('role', 'alertdialog');
+    banner.setAttribute('aria-live', 'assertive');
+    banner.innerHTML = `
+      <div class="app-notification-icon app-notification-icon-danger" aria-hidden="true">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="3 6 5 6 21 6"></polyline>
+          <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path>
+          <path d="M10 11v6"></path>
+          <path d="M14 11v6"></path>
+          <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"></path>
+        </svg>
+      </div>
+      <div class="app-notification-body">
+        <strong class="app-notification-title">${this.escapeHtml(params.title)}</strong>
+        <p class="app-notification-desc">${this.escapeHtml(params.description)}</p>
+        <div class="app-notification-actions">
+          <button type="button" class="btn-outline app-notif-cancel">Cancelar</button>
+          <button type="button" class="btn-primary-sm app-notif-danger">Apagar</button>
+        </div>
+      </div>
+    `;
+
+    banner
+      .querySelector('.app-notif-cancel')
+      ?.addEventListener('click', () => this.dismiss());
+
+    banner
+      .querySelector('.app-notif-danger')
+      ?.addEventListener('click', () => {
+        this.dismiss();
+        params.onConfirm();
+      });
+
+    document.body.appendChild(banner);
+    this.activeBanner = banner;
+    window.addEventListener('keydown', this.handleKeyDown);
+  }
+
+  private escapeHtml(value: string): string {
+    return value
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
   }
 
   private showUnsavedChangesPrompt(

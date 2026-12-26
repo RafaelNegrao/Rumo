@@ -71,6 +71,8 @@ export class RouteMatrixView {
   private hasUnsavedChanges = false;
   private selectedDate = '';
   private loadedItineraryDate: string | null = null;
+  private historicalDriverNames: Record<string, string> = {};
+  private historicalStoreNames: Record<string, string> = {};
   private drivers: ReadonlyArray<Driver> = [];
   private stores: ReadonlyArray<Store> = [];
   private dragState: PointerDragState | null = null;
@@ -237,15 +239,24 @@ export class RouteMatrixView {
       this.render();
     });
 
-    this.eventBus.on('itinerary:loaded', ({ date }) => {
-      this.selectedDate = date;
-      this.loadedItineraryDate = date;
-      this.render();
-    });
+    this.eventBus.on(
+      'itinerary:loaded',
+      ({ date, historicalDriverNames, historicalStoreNames }) => {
+        this.selectedDate = date;
+        this.loadedItineraryDate = date;
+        this.historicalDriverNames = historicalDriverNames ?? {};
+        this.historicalStoreNames = historicalStoreNames ?? {};
+        this.render();
+      }
+    );
 
     this.eventBus.on('matrix:date-changed', ({ date, loadedFromItinerary }) => {
       this.selectedDate = date;
       this.loadedItineraryDate = loadedFromItinerary ? date : null;
+      if (!loadedFromItinerary) {
+        this.historicalDriverNames = {};
+        this.historicalStoreNames = {};
+      }
       this.render();
     });
 
@@ -282,6 +293,7 @@ export class RouteMatrixView {
     }
 
     const weightRange = this.computeWeightRange();
+    const matrixStopColumns = this.computeMatrixStopColumns();
 
     for (let i = 0; i < this.rows.length; i++) {
       const row = this.rows[i];
@@ -296,7 +308,13 @@ export class RouteMatrixView {
       rowFlip?.capture(existingBlock);
 
       const template = document.createElement('template');
-      template.innerHTML = this.renderRow(row, i, weightRange).trim();
+      template.innerHTML = this.renderRow(
+        row,
+        i,
+        weightRange,
+        new Map(),
+        matrixStopColumns
+      ).trim();
       const nextBlock = template.content.firstElementChild as HTMLElement | null;
       if (!nextBlock) continue;
 
@@ -322,14 +340,25 @@ export class RouteMatrixView {
 
     const hasSelectedDate = Boolean(this.selectedDate);
     const weightRange = this.computeWeightRange();
+    const matrixStopColumns = this.computeMatrixStopColumns();
     const globalStoreOccurrences = new Map<string, number>();
     const bodyRows = hasSelectedDate
       ? this.rows
           .map((row, rowIndex) =>
-            this.renderRow(row, rowIndex, weightRange, globalStoreOccurrences)
+            this.renderRow(
+              row,
+              rowIndex,
+              weightRange,
+              globalStoreOccurrences,
+              matrixStopColumns
+            )
           )
           .join('')
       : '';
+    const matrixHeaderHtml =
+      hasSelectedDate && this.layoutMode === 'rows'
+        ? this.renderMatrixGridHeader(matrixStopColumns)
+        : '';
     const loadedBadge = this.loadedItineraryDate
       ? `
         <span class="loaded-itinerary-badge" title="Itinerário carregado da data ${this.formatDateBr(this.loadedItineraryDate)}">
@@ -497,7 +526,8 @@ export class RouteMatrixView {
       <div class="routes-layout-split">
         <div class="routes-board-shell">
           ${hasSelectedDate
-        ? `<div class="routes-board-scroll ${this.layoutMode === 'columns' ? 'is-columns-layout' : ''}">
+        ? `<div class="routes-board-scroll ${this.layoutMode === 'columns' ? 'is-columns-layout' : 'is-matrix-grid'}">
+                ${matrixHeaderHtml}
                 ${bodyRows}
                 <button
                   type="button"
@@ -513,20 +543,15 @@ export class RouteMatrixView {
                 </button>
               </div>`
         : `<div class="matrix-empty-date-state">
-                <button
-                  type="button"
-                  id="empty-date-picker-trigger"
-                  class="matrix-empty-date-icon-btn"
-                  title="Selecionar data do itinerário"
-                  aria-label="Selecionar data do itinerário"
-                >
-                  <svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <div class="matrix-empty-date-placeholder" aria-label="Selecione uma data para começar">
+                  <svg class="matrix-empty-date-icon" width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <rect x="3" y="4" width="18" height="18" rx="2.5" ry="2.5"></rect>
                     <line x1="16" y1="2" x2="16" y2="6"></line>
                     <line x1="8" y1="2" x2="8" y2="6"></line>
                     <line x1="3" y1="10" x2="21" y2="10"></line>
                   </svg>
-                </button>
+                  <span class="matrix-empty-date-text">Selecione uma data para começar</span>
+                </div>
               </div>`
       }
         </div>
@@ -833,18 +858,47 @@ export class RouteMatrixView {
     return min === Infinity ? { min: 0, max: 0 } : { min, max };
   }
 
+  private computeMatrixStopColumns(): number {
+    const maxFilled = this.rows.reduce(
+      (max, row) => Math.max(max, row.getFilledStoreIds().length),
+      0
+    );
+    return Math.max(4, maxFilled + 1);
+  }
+
+  private renderMatrixGridHeader(stopColumns: number): string {
+    const stopHeaders = Array.from(
+      { length: stopColumns },
+      (_, idx) => `<div class="matrix-grid-head-cell">Parada ${idx + 1}</div>`
+    ).join('');
+
+    return `
+      <div class="matrix-grid-header" role="row">
+        <div class="matrix-grid-head-driver">Motorista</div>
+        <div class="matrix-grid-head-stops">${stopHeaders}</div>
+      </div>
+    `;
+  }
+
   private renderRow(
     row: DriverRouteAssignment,
     rowIndex: number,
     weightRange: { min: number; max: number },
-    storeOccurrences: Map<string, number> = new Map()
+    storeOccurrences: Map<string, number> = new Map(),
+    matrixStopColumns = 6
   ): string {
     const isActive = row.id === this.activeRowId;
     const isThinking = this.optimizingRowIds.has(row.id);
     const isSettled = this.recentlySettledRowIds.has(row.id);
     const isComparisonOpen = this.expandedComparisonRowIds.has(row.id);
     const driver = this.drivers.find((d) => d.id === row.driverId);
-    const driverLabel = driver ? driver.name : 'Selecionar motorista...';
+    const historicalDriverName = this.historicalDriverNames[row.id];
+    const driverLabel =
+      (this.loadedItineraryDate ? historicalDriverName : undefined) ??
+      driver?.name ??
+      historicalDriverName ??
+      'Selecionar motorista...';
+    const hasAssignedDriver = Boolean(driver || historicalDriverName);
     const metrics = this.rowMetrics[row.id];
     const totalWeightKg = row.getTotalWeightKg();
     const capacityKg = driver ? driver.truckProfile.getCapacityKg() : null;
@@ -883,24 +937,48 @@ export class RouteMatrixView {
         ? `<span class="driver-plate-tag is-metric-skeleton" aria-label="Calculando rota"></span>`
         : '';
 
-    const capacityHtml =
-      totalWeightKg > 0
-        ? `<div class="driver-capacity ${barStateClass}">
-            ${capacityKg
-          ? `<span class="capacity-track"><i style="width:${barPercent}%"></i></span>
-                   <span class="capacity-text">${totalWeightKg} / ${capacityKg} kg</span>`
-          : `<span class="capacity-text">${totalWeightKg} kg</span>`
-        }
-          </div>`
+    const matrixCapPillHtml =
+      this.layoutMode === 'rows' && totalWeightKg > 0
+        ? `<span class="matrix-cap-pill ${barStateClass}">${
+            capacityKg
+              ? `${Math.round(usageRatio * 100)}% · ${totalWeightKg} kg`
+              : `${totalWeightKg} kg`
+          }</span>`
         : '';
+
+    const matrixCapBarHtml =
+      this.layoutMode === 'rows' && totalWeightKg > 0 && capacityKg
+        ? `<span class="matrix-cap-bar ${barStateClass}"><i style="width:${barPercent}%"></i></span>`
+        : '';
+
+    const capacityHtml =
+      this.layoutMode === 'rows'
+        ? matrixCapPillHtml || matrixCapBarHtml
+          ? `<div class="matrix-meta-right">${matrixCapBarHtml}${matrixCapPillHtml}</div>`
+          : ''
+        : totalWeightKg > 0
+          ? `<div class="driver-capacity ${barStateClass}">
+            ${capacityKg
+              ? `<span class="capacity-track"><i style="width:${barPercent}%"></i></span>
+                   <span class="capacity-text">${totalWeightKg} / ${capacityKg} kg</span>`
+              : `<span class="capacity-text">${totalWeightKg} kg</span>`
+            }
+          </div>`
+          : '';
 
     const filledEntries = row.getFilledEntries();
     const chipsHtml = filledEntries
       .map(({ storeId, weightKg }, index) => {
         const store = this.stores.find((s) => s.id === storeId);
-        if (!store) return '';
-        const occurrence = storeOccurrences.get(store.id) ?? 0;
-        storeOccurrences.set(store.id, occurrence + 1);
+        const historicalStoreName = this.historicalStoreNames[storeId];
+        const storeName =
+          (this.loadedItineraryDate ? historicalStoreName : undefined) ??
+          store?.name ??
+          historicalStoreName;
+        if (!storeName) return '';
+        const storeAddress = store?.address ?? '';
+        const occurrence = storeOccurrences.get(storeId) ?? 0;
+        storeOccurrences.set(storeId, occurrence + 1);
         const weight = weightKg !== null && weightKg > 0 ? weightKg : 0;
         const { percent, levelClass } = this.computeWeightIndicator(
           weight,
@@ -911,13 +989,13 @@ export class RouteMatrixView {
         return `
           <div
             class="store-chip"
-            data-chip-key="${store.id}#${occurrence}"
+            data-chip-key="${storeId}#${occurrence}"
             data-chip-row="${row.id}"
             data-chip-index="${index}"
-            data-store-search-text="${this.escapeHtml(`${store.name} ${store.address}`.toLowerCase())}"
+            data-store-search-text="${this.escapeHtml(`${storeName} ${storeAddress}`.toLowerCase())}"
           >
             <span class="chip-num">${index + 1}</span>
-            <span class="chip-label">${this.escapeHtml(store.name)}</span>
+            <span class="chip-label">${this.escapeHtml(storeName)}</span>
             <button
               type="button"
               class="chip-weight-meter ${levelClass}"
@@ -1057,7 +1135,7 @@ export class RouteMatrixView {
       }
                 <button
                   type="button"
-                  class="driver-select-btn ${driver ? 'has-value' : 'is-empty'}"
+                  class="driver-select-btn ${hasAssignedDriver ? 'has-value' : 'is-empty'}"
                   data-driver-row-id="${row.id}"
                 >
                   <span class="cell-text">${this.escapeHtml(driverLabel)}</span>
@@ -1084,6 +1162,18 @@ export class RouteMatrixView {
             >
               + Loja
             </button>
+            ${this.layoutMode === 'rows'
+        ? Array.from(
+            {
+              length: Math.max(
+                0,
+                matrixStopColumns - filledEntries.length - 1
+              ),
+            },
+            () => '<div class="matrix-empty-cell" aria-hidden="true"></div>'
+          ).join('')
+        : ''
+      }
           </div>
         </div>
         <div class="drawer-collapse-wrap ${isComparisonOpen ? 'is-open' : ''}" data-drawer-wrap="${row.id}">
@@ -1179,23 +1269,6 @@ export class RouteMatrixView {
     document
       .getElementById('next-itinerary-day-btn')
       ?.addEventListener('click', () => this.shiftSelectedDate(1, dateInput));
-
-    document
-      .getElementById('empty-date-picker-trigger')
-      ?.addEventListener('click', () => {
-        if (!dateInput) return;
-        dateInput.focus();
-        const pickerInput = dateInput as HTMLInputElement & {
-          showPicker?: () => void;
-        };
-        if (typeof pickerInput.showPicker === 'function') {
-          try {
-            pickerInput.showPicker();
-          } catch {
-            // Fallback to focus only
-          }
-        }
-      });
 
     document.getElementById('save-itinerary-btn')?.addEventListener('click', () => {
       if (!this.selectedDate) return;
@@ -1342,6 +1415,7 @@ export class RouteMatrixView {
             placeholder: 'Buscar motorista...',
             emptyText: 'Cadastre motoristas na aba Motoristas',
             onSelect: (driverId) => {
+              delete this.historicalDriverNames[rowId];
               this.eventBus.emit('matrix:row-driver-changed', { rowId, driverId });
             },
           });
@@ -1356,6 +1430,7 @@ export class RouteMatrixView {
           const rowId = button.dataset.openMapRow;
           if (rowId) {
             this.dropdown.close();
+            this.closeOtherComparisonDrawers(rowId);
             this.eventBus.emit('matrix:row-selected', { rowId });
           }
         });
@@ -1370,7 +1445,12 @@ export class RouteMatrixView {
           if (!rowId) return;
 
           const willOpen = !this.expandedComparisonRowIds.has(rowId);
+
           if (willOpen) {
+            this.closeOtherComparisonDrawers(rowId);
+            if (this.activeRowId && this.activeRowId !== rowId) {
+              this.eventBus.emit('map:close-requested', undefined);
+            }
             this.expandedComparisonRowIds.add(rowId);
           } else {
             this.expandedComparisonRowIds.delete(rowId);
@@ -1434,6 +1514,25 @@ export class RouteMatrixView {
           }
         });
       });
+  }
+
+  private closeOtherComparisonDrawers(exceptRowId?: string): void {
+    if (this.expandedComparisonRowIds.size === 0) return;
+
+    Array.from(this.expandedComparisonRowIds).forEach((openId) => {
+      if (openId === exceptRowId) return;
+      const prevBlock = this.container.querySelector<HTMLElement>(
+        `[data-row-block="${openId}"]`
+      );
+      const prevWrap = prevBlock?.querySelector<HTMLElement>(
+        `[data-drawer-wrap="${openId}"]`
+      );
+      const prevBtn = prevBlock?.querySelector<HTMLElement>('.row-compare-btn');
+      prevBlock?.classList.remove('is-expanded');
+      prevWrap?.classList.remove('is-open');
+      prevBtn?.classList.remove('is-open');
+      this.expandedComparisonRowIds.delete(openId);
+    });
   }
 
   private bindChipActions(root: HTMLElement = this.container): void {
@@ -1657,6 +1756,20 @@ export class RouteMatrixView {
           startCardDrag(event, card, fromIndex);
         });
       });
+    } else {
+      root
+        .querySelectorAll<HTMLElement>('.route-row-driver')
+        .forEach((driverCell) => {
+          driverCell.addEventListener('mousedown', (event) => {
+            const target = event.target as HTMLElement | null;
+            if (target?.closest('button, input, select, a')) return;
+            const card = driverCell.closest<HTMLElement>('.route-row-block');
+            if (!card) return;
+            const fromIndex = Number(card.dataset.rowIndex);
+            if (Number.isNaN(fromIndex)) return;
+            startCardDrag(event, card, fromIndex);
+          });
+        });
     }
   }
 
@@ -1914,6 +2027,7 @@ export class RouteMatrixView {
     document.body.classList.remove('is-chip-dragging');
 
     if (!state.isDragging) {
+      this.closeOtherComparisonDrawers(state.fromRowId);
       this.eventBus.emit('matrix:store-inspected', {
         rowId: state.fromRowId,
         storeIndex: state.fromIndex,

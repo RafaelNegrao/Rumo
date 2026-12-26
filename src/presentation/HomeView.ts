@@ -87,12 +87,9 @@ export class HomeView {
           <div class="home-clean-mid-grid">
             <section class="home-panel">
               <div class="home-panel-head">
-                <div>
-                  <h3>Evolução de Distância e Custo</h3>
-                  <p>Últimos ${Math.max(1, data.dailySeries.length)} itinerários salvos</p>
-                </div>
+                <h3>Evolução</h3>
                 <span class="home-panel-badge">
-                  Diesel R$ ${data.dieselPricePerLiter.toFixed(2).replace('.', ',')}/L · ${data.truckKmPerLiter.toFixed(1).replace('.', ',')} km/L
+                  R$ ${data.dieselPricePerLiter.toFixed(2).replace('.', ',')}/L · ${data.truckKmPerLiter.toFixed(1).replace('.', ',')} km/L
                 </span>
               </div>
               ${this.renderDailyChart(data.dailySeries)}
@@ -100,10 +97,7 @@ export class HomeView {
 
             <section class="home-panel">
               <div class="home-panel-head">
-                <div>
-                  <h3>Cobertura por Região</h3>
-                  <p>${data.registeredStoresCount} lojas · ${data.geocodedStoresCount} geocodificadas</p>
-                </div>
+                <h3>Regiões</h3>
                 <button type="button" class="home-link-btn" data-home-nav="stores">Ver lojas</button>
               </div>
               ${this.renderRegionBars(data)}
@@ -113,32 +107,23 @@ export class HomeView {
           <div class="home-clean-tri-grid">
             <section class="home-panel">
               <div class="home-panel-head">
-                <div>
-                  <h3>${data.totalItineraries > 0 ? 'Motoristas com Mais Entregas' : 'Frota Cadastrada'}</h3>
-                  <p>${data.registeredDriversCount} motoristas · ${this.formatWeight(data.totalFleetCapacityKg)} de capacidade</p>
-                </div>
+                <h3>Motoristas</h3>
                 <button type="button" class="home-link-btn" data-home-nav="drivers">Ver frota</button>
               </div>
-              ${this.renderRankedList(data.topDrivers, 'Cadastre motoristas para acompanhar a frota.')}
+              ${this.renderRankedList(data.topDrivers, 'Sem dados.')}
             </section>
 
             <section class="home-panel">
               <div class="home-panel-head">
-                <div>
-                  <h3>Lojas Mais Atendidas</h3>
-                  <p>Frequência nos itinerários salvos</p>
-                </div>
+                <h3>Lojas</h3>
                 <button type="button" class="home-link-btn" data-home-nav="stores">Ver lojas</button>
               </div>
-              ${this.renderRankedList(data.topStores, 'Salve itinerários para ver o ranking de entregas.')}
+              ${this.renderRankedList(data.topStores, 'Sem dados.')}
             </section>
 
             <section class="home-panel">
               <div class="home-panel-head">
-                <div>
-                  <h3>Itinerários Recentes</h3>
-                  <p>Clique para abrir na matriz</p>
-                </div>
+                <h3>Recentes</h3>
                 <button type="button" class="home-link-btn" data-home-nav="itineraries">Ver todos</button>
               </div>
               ${this.renderRecentItineraries(data.recentItineraries)}
@@ -154,33 +139,33 @@ export class HomeView {
   private renderKpiCards(data: HomeAnalyticsSnapshot): string {
     const cards = [
       {
-        label: 'Distância Acumulada',
+        label: 'Distância',
         value: this.formatKm(data.totalDistanceKm),
         meta:
           data.totalRoutes > 0
-            ? `Média de ${data.avgDistancePerRouteKm.toFixed(1).replace('.', ',')} km por rota`
-            : 'Nenhum itinerário salvo ainda',
+            ? `${data.avgDistancePerRouteKm.toFixed(1).replace('.', ',')} km/rota`
+            : '—',
       },
       {
-        label: 'Custo Estimado Diesel',
+        label: 'Diesel',
         value: this.formatCurrency(data.totalDieselCost),
         meta:
           data.avgCostPerKm > 0
-            ? `R$ ${data.avgCostPerKm.toFixed(2).replace('.', ',')} por km rodado`
-            : 'Baseado no consumo configurado',
+            ? `R$ ${data.avgCostPerKm.toFixed(2).replace('.', ',')}/km`
+            : '—',
       },
       {
-        label: 'Carga Transportada',
+        label: 'Carga',
         value: this.formatWeight(data.totalWeightKg),
-        meta: `${data.totalDeliveries.toLocaleString('pt-BR')} entregas em ${data.totalRoutes} ${data.totalRoutes === 1 ? 'rota' : 'rotas'}`,
+        meta: `${data.totalDeliveries.toLocaleString('pt-BR')} entregas`,
       },
       {
-        label: 'Itinerários Salvos',
+        label: 'Itinerários',
         value: String(data.totalItineraries),
         meta:
           data.totalRoutes > 0
-            ? `Média de ${data.avgStoresPerRoute.toFixed(1).replace('.', ',')} lojas por motorista`
-            : `${data.registeredStoresCount} lojas · ${data.registeredDriversCount} motoristas`,
+            ? `${data.avgStoresPerRoute.toFixed(1).replace('.', ',')} lojas/rota`
+            : `${data.registeredStoresCount} lojas`,
       },
     ];
 
@@ -215,19 +200,10 @@ export class HomeView {
     return `
       <section class="home-panel home-comparison-panel">
         <div class="home-panel-head">
-          <div>
-            <h3>Comparativo de Otimização IA</h3>
-            <p>
-              ${
-                comparison.comparedRoutesCount > 0
-                  ? `Baseado em ${comparison.comparedRoutesCount} de ${comparison.totalRoutesCount} rotas com alternativas avaliadas`
-                  : 'Salve itinerários otimizados pela IA para comparar os custos'
-              }
-            </p>
-          </div>
+          <h3>Comparativo IA</h3>
           ${
             comparison.savingPercent > 0
-              ? `<span class="home-saving-pill">-${comparison.savingPercent.toFixed(1).replace('.', ',')}% de custo</span>`
+              ? `<span class="home-saving-pill">-${comparison.savingPercent.toFixed(1).replace('.', ',')}%</span>`
               : ''
           }
         </div>
@@ -236,7 +212,7 @@ export class HomeView {
           <div class="home-comparison-bars">
             <div class="home-compare-row">
               <div class="home-compare-meta">
-                <span class="home-compare-title">Rota menos otimizada</span>
+                <span class="home-compare-title">Sem otimização</span>
                 <span class="home-compare-numbers">
                   <strong>${this.formatCurrency(comparison.baselineDieselCost)}</strong>
                   <small>${this.formatKm(comparison.baselineDistanceKm)}</small>
@@ -249,7 +225,7 @@ export class HomeView {
 
             <div class="home-compare-row">
               <div class="home-compare-meta">
-                <span class="home-compare-title">Rota otimizada pela IA</span>
+                <span class="home-compare-title">Com IA</span>
                 <span class="home-compare-numbers">
                   <strong class="is-emerald-text">${this.formatCurrency(comparison.optimizedDieselCost)}</strong>
                   <small>${this.formatKm(comparison.optimizedDistanceKm)}</small>
@@ -262,19 +238,19 @@ export class HomeView {
           </div>
 
           <div class="home-saving-summary-box">
-            <span class="home-saving-caption">Saving acumulado</span>
+            <span class="home-saving-caption">Saving</span>
             <strong class="home-saving-total">${this.formatCurrency(comparison.savingDieselCost)}</strong>
             <div class="home-saving-breakdown">
               <div>
-                <span>Média / dia</span>
+                <span>Dia</span>
                 <strong>${this.formatCurrency(comparison.avgSavingPerItinerary)}</strong>
               </div>
               <div>
-                <span>Média / rota</span>
+                <span>Rota</span>
                 <strong>${this.formatCurrency(comparison.avgSavingPerRoute)}</strong>
               </div>
               <div>
-                <span>Km poupados</span>
+                <span>Poupados</span>
                 <strong>${this.formatKm(comparison.savingDistanceKm)}</strong>
               </div>
             </div>
