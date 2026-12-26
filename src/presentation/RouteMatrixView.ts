@@ -65,8 +65,10 @@ export class RouteMatrixView {
   private storeSearchQuery = '';
   private layoutMode: 'rows' | 'columns' = this.loadLayoutMode();
   private isDailyOrdersOpen = false;
+  private keepDailyOrdersOpenOnNextMapOpen = false;
   private dailyOrdersResizer: PanelResizer | null = null;
   private redistributeAcrossDrivers = false;
+  private hasUnsavedChanges = false;
   private selectedDate = '';
   private loadedItineraryDate: string | null = null;
   private drivers: ReadonlyArray<Driver> = [];
@@ -107,6 +109,7 @@ export class RouteMatrixView {
         rowMetrics,
         rowTrials,
         redistributeAcrossDrivers,
+        isDirty,
       }) => {
         const nextOptimizing = new Set(optimizingRowIds);
         const nextUpdatingMetrics = new Set(updatingMetricRowIds);
@@ -167,6 +170,7 @@ export class RouteMatrixView {
         this.rowMetrics = rowMetrics;
         this.rowTrials = rowTrials;
         this.redistributeAcrossDrivers = redistributeAcrossDrivers;
+        this.hasUnsavedChanges = isDirty;
 
         justFinished.forEach((id) => this.recentlySettledRowIds.add(id));
         justUpdatedMetrics.forEach((id) => this.recentlyUpdatedMetricRowIds.add(id));
@@ -246,6 +250,10 @@ export class RouteMatrixView {
     });
 
     this.eventBus.on('map:visibility-changed', ({ isOpen }) => {
+      if (isOpen && this.keepDailyOrdersOpenOnNextMapOpen) {
+        this.keepDailyOrdersOpenOnNextMapOpen = false;
+        return;
+      }
       if (isOpen && this.isDailyOrdersOpen) {
         this.isDailyOrdersOpen = false;
         this.render();
@@ -362,7 +370,7 @@ export class RouteMatrixView {
 
         <div class="workspace-toolbar">
           <div class="toolbar-cluster">
-            <div class="joined-save-control ${this.loadedItineraryDate ? 'is-loaded-date' : ''}">
+            <div class="date-stepper-pill ${this.loadedItineraryDate ? 'is-loaded-date' : ''}">
               <div class="date-stepper">
                 <button
                   type="button"
@@ -394,10 +402,18 @@ export class RouteMatrixView {
                   </svg>
                 </button>
               </div>
-              <button type="button" id="save-itinerary-btn" class="joined-save-btn" title="Salvar itinerário do dia" ${hasSelectedDate ? '' : 'disabled'}>
-                Salvar
-              </button>
             </div>
+
+            <button
+              type="button"
+              id="save-itinerary-btn"
+              class="btn-save-itinerary ${hasSelectedDate && this.hasUnsavedChanges ? 'is-dirty' : ''}"
+              title="${hasSelectedDate && this.hasUnsavedChanges ? 'Alterações não salvas — clique para salvar o itinerário' : 'Salvar itinerário do dia'}"
+              ${hasSelectedDate ? '' : 'disabled'}
+            >
+              ${hasSelectedDate && this.hasUnsavedChanges ? '<span class="save-dirty-dot" aria-hidden="true"></span>' : ''}
+              <span>Salvar</span>
+            </button>
           </div>
 
           <span class="toolbar-divider" aria-hidden="true"></span>
@@ -1849,6 +1865,15 @@ export class RouteMatrixView {
       state.placeholderEl?.remove();
       state.ghostEl?.remove();
       document.body.classList.remove('is-chip-dragging');
+
+      if (!state.isDragging && state.dailyStoreId) {
+        this.keepDailyOrdersOpenOnNextMapOpen = true;
+        this.eventBus.emit('matrix:daily-order-inspected', {
+          storeId: state.dailyStoreId,
+          weightKg: state.dailyWeightKg ?? null,
+        });
+        return;
+      }
 
       if (
         !state.isDragging ||

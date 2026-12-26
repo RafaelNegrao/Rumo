@@ -33,6 +33,11 @@ export interface RouteScheduleOverlay {
   stops: ReadonlyArray<StopScheduleItem>;
 }
 
+export interface StoreDriverHistoryEntry {
+  driverName: string;
+  count: number;
+}
+
 export interface StoreMapDetails {
   rowId: string;
   storeIndex: number;
@@ -47,6 +52,7 @@ export interface StoreMapDetails {
   waitMinutes?: number;
   lat: number;
   lng: number;
+  driverHistory?: ReadonlyArray<StoreDriverHistoryEntry>;
 }
 
 export type OptimizationPriority =
@@ -164,6 +170,10 @@ export interface AppEvents {
     rowId: string;
     storeIndex: number;
   };
+  'matrix:daily-order-inspected': {
+    storeId: string;
+    weightKg: number | null;
+  };
   'matrix:randomize-weights-requested': void;
   'matrix:simulate-daily-orders-requested': void;
   'matrix:view-day-stores-map-requested': void;
@@ -185,6 +195,7 @@ export interface AppEvents {
     redistributeAcrossDrivers: boolean;
     optimizationPriority: OptimizationPriority;
     respectReceivingHours: boolean;
+    isDirty: boolean;
   };
   'matrix:date-change-requested': { targetDate: string; currentDate: string };
   'matrix:date-switch-confirmed': {

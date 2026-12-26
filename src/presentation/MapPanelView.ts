@@ -293,22 +293,46 @@ export class MapPanelView {
         ? `${details.lat.toFixed(5)}, ${details.lng.toFixed(5)}`
         : 'Não localizada';
 
+    const driverHistory = details.driverHistory ?? [];
+    const historyHtml =
+      driverHistory.length > 0
+        ? `<ul class="store-driver-history-list">
+            ${driverHistory
+              .map(
+                (item) => `
+              <li class="store-driver-history-item">
+                <span class="store-driver-history-name">${this.escapeHtml(item.driverName)}</span>
+                <span class="store-driver-history-count">${item.count} ${item.count === 1 ? 'vez' : 'vezes'}</span>
+              </li>`
+              )
+              .join('')}
+          </ul>`
+        : `<p class="store-driver-history-empty">Nenhum motorista registrou entrega nesta loja ainda.</p>`;
+
+    const orderBadge =
+      details.order > 0
+        ? `<span class="store-detail-order">Parada #${details.order}</span>`
+        : `<span class="store-detail-order">Pedido do dia</span>`;
+    const viewRouteBtn = details.rowId
+      ? `<button
+            type="button"
+            id="store-details-view-route-btn"
+            class="btn-outline store-detail-route-btn"
+          >
+            Ver rota completa
+          </button>`
+      : '';
+
     this.panel.classList.add('has-store-details');
     this.storeDetailsSlot.classList.remove('is-hidden');
     this.storeDetailsSlot.innerHTML = `
       <div class="store-details-inner">
         <div class="store-details-top">
           <div class="store-details-badges">
-            <span class="store-detail-order">Parada #${details.order}</span>
+            ${orderBadge}
             <span class="store-detail-driver">${this.escapeHtml(details.driverName)}</span>
           </div>
-          <button
-            type="button"
-            id="store-details-view-route-btn"
-            class="btn-outline store-detail-route-btn"
-          >
-            Ver rota completa
-          </button>
+          ${viewRouteBtn}
         </div>
 
         <h4 class="store-details-name">${this.escapeHtml(details.name)}</h4>
@@ -337,6 +361,11 @@ export class MapPanelView {
             <span class="store-detail-label">Coordenadas</span>
             <strong class="store-detail-value store-detail-mono">${this.escapeHtml(coordsText)}</strong>
           </div>
+        </div>
+
+        <div class="store-driver-history-section">
+          <span class="store-detail-label">Motoristas que já atenderam esta loja</span>
+          ${historyHtml}
         </div>
       </div>
     `;

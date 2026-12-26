@@ -39,6 +39,7 @@ import {
 import { PairwiseFleetClusterer } from '../infrastructure/optimization/PairwiseFleetClusterer';
 import { PairwiseMatrixRouteSolver } from '../infrastructure/optimization/PairwiseMatrixRouteSolver';
 import { RouteTrialEvaluator } from './RouteTrialEvaluator';
+import { StoreDriverHistoryCalculator } from './StoreDriverHistoryCalculator';
 
 const INITIAL_COLUMNS = 6;
 const INITIAL_ROWS = 1;
@@ -72,6 +73,7 @@ export class RouteMatrixController {
   private readonly rowTrials = new Map<string, RouteTrialEntry[]>();
   private readonly coordinateCache = new Map<string, Coordinate>();
   private readonly trialEvaluator = new RouteTrialEvaluator();
+  private readonly storeHistoryCalculator = new StoreDriverHistoryCalculator();
   private readonly pairwiseSolver = new PairwiseMatrixRouteSolver();
   private readonly fleetClusterer = new PairwiseFleetClusterer();
 
@@ -472,13 +474,22 @@ export class RouteMatrixController {
             ? row.withWeightAtFilledIndex(storeIndex, weightKg)
             : row
         );
+        this.isMatrixDirty = true;
         this.matrixRepository.saveAll(this.rows);
+        this.emitMatrixState();
       }
     );
 
     this.eventBus.on('matrix:store-inspected', ({ rowId, storeIndex }) => {
       void this.inspectStoreInMap(rowId, storeIndex);
     });
+
+    this.eventBus.on(
+      'matrix:daily-order-inspected',
+      ({ storeId, weightKg }) => {
+        void this.inspectDailyOrderStoreInMap(storeId, weightKg);
+      }
+    );
 
     this.eventBus.on('matrix:randomize-weights-requested', () => {
       this.rows = assignRandomStoreWeights(this.rows, 10, 700);
@@ -757,6 +768,12 @@ export class RouteMatrixController {
       this.eventBus.emit('waypoints:changed', { waypoints: [] });
     }
 
+    const driverHistory = this.storeHistoryCalculator.computeForStore({
+      storeId: store.id,
+      itineraries: this.itineraries,
+      drivers: this.drivers,
+    });
+
     this.eventBus.emit('map:store-details-changed', {
       details: {
         rowId,
@@ -772,11 +789,87 @@ export class RouteMatrixController {
         waitMinutes,
         lat: coord?.lat ?? 0,
         lng: coord?.lng ?? 0,
+        driverHistory,
+      },
+    });
+  }
+
+  private async inspectDailyOrderStoreInMap(
+    storeId: string,
+    weightKg: number | null
+  ): Promise<void> {
+    for (const row of this.rows) {
+      const filled = row.getFilledEntries();
+      const idx = filled.findIndex((entry) => entry.storeId === storeId);
+      if (idx >= 0) {
+        await this.inspectStoreInMap(row.id, idx);
+        return;
+      }
+    }
+
+    const store = this.stores.find((s) => s.id === storeId);
+    if (!store) return;
+
+    this.activeRowId = null;
+    this.isMapOpen = true;
+    this.emitMatrixState();
+
+    this.eventBus.emit('map:visibility-changed', {
+      isOpen: true,
+      title: store.name,
+      subtitle: 'Pedido do dia · Aguardando motorista',
+      showOptimizeAction: false,
+    });
+
+    const resolved = await this.resolveWaypointsForStores([store]);
+    const coord =
+      resolved[0]?.waypoint.coordinate ?? store.coordinate ?? null;
+
+    this.eventBus.emit('route:cleared', undefined);
+
+    if (coord) {
+      const storeWaypoint = new Waypoint(
+        store.id,
+        store.name,
+        coord,
+        store.getReceivingStartMinutes(),
+        'stop',
+        '1',
+        store.address
+      );
+      this.eventBus.emit('waypoints:changed', { waypoints: [storeWaypoint] });
+    } else {
+      this.eventBus.emit('waypoints:changed', { waypoints: [] });
+    }
+
+    const driverHistory = this.storeHistoryCalculator.computeForStore({
+      storeId: store.id,
+      itineraries: this.itineraries,
+      drivers: this.drivers,
+    });
+
+    this.eventBus.emit('map:store-details-changed', {
+      details: {
+        rowId: '',
+        storeIndex: -1,
+        storeId: store.id,
+        name: store.name,
+        address: store.address,
+        receivingStartTime: store.receivingStartTime ?? '',
+        weightKg,
+        order: 0,
+        driverName: 'Aguardando motorista',
+        eta: null,
+        waitMinutes: 0,
+        lat: coord?.lat ?? 0,
+        lng: coord?.lng ?? 0,
+        driverHistory,
       },
     });
   }
 
   private syncRowAfterEdit(rowId: string, secondaryRowId?: string): void {
+    this.isMatrixDirty = true;
     this.emitMatrixState();
 
     const affectedIds = secondaryRowId && secondaryRowId !== rowId
@@ -916,8 +1009,9 @@ export class RouteMatrixController {
 
     this.activeRowId = null;
     this.isMapOpen = false;
-    this.persistAndEmit();
     this.isMatrixDirty = false;
+    this.matrixRepository.saveAll(this.rows);
+    this.emitMatrixState();
     this.emitMapVisibility();
     this.eventBus.emit('itinerary:loaded', {
       itineraryId: itinerary.id,
@@ -945,8 +1039,9 @@ export class RouteMatrixController {
     );
     this.activeRowId = null;
     this.isMapOpen = false;
-    this.persistAndEmit();
     this.isMatrixDirty = false;
+    this.matrixRepository.saveAll(this.rows);
+    this.emitMatrixState();
     this.emitMapVisibility();
     this.eventBus.emit('matrix:date-changed', {
       date: targetDate,
@@ -1109,6 +1204,7 @@ export class RouteMatrixController {
         return row.withEntries(entriesWithWeights, this.columnCount);
       });
 
+      this.isMatrixDirty = true;
       this.matrixRepository.saveAll(this.rows);
 
       const unassignedRowIds = rowIds.filter((id) => !assignmentMap.has(id));
@@ -1205,6 +1301,7 @@ export class RouteMatrixController {
         ? item.withOrderedStores(bestTrial.storeIds, this.columnCount)
         : item
     );
+    this.isMatrixDirty = true;
     this.matrixRepository.saveAll(this.rows);
 
     const updatedRow = this.rows.find((item) => item.id === rowId);
@@ -1738,6 +1835,7 @@ export class RouteMatrixController {
           : item
       );
 
+      this.isMatrixDirty = true;
       this.matrixRepository.saveAll(this.rows);
 
       const updatedRow = this.rows.find((r) => r.id === rowId);
@@ -2393,6 +2491,7 @@ export class RouteMatrixController {
       redistributeAcrossDrivers: this.redistributeAcrossDrivers,
       optimizationPriority: this.optimizationPriority,
       respectReceivingHours: this.respectReceivingHours,
+      isDirty: this.isMatrixDirty,
     });
   }
 

@@ -1,9 +1,9 @@
+import { StoreDriverHistoryCalculator } from '../application/StoreDriverHistoryCalculator';
 import { AppEvents } from '../core/events/AppEvents';
 import { EventBus } from '../core/events/EventBus';
 import { GeocodingSuggestion } from '../domain/interfaces/IGeocoder';
 import { DailyItinerary } from '../domain/models/DailyItinerary';
 import { Driver } from '../domain/models/Driver';
-import { DriverRouteAssignment } from '../domain/models/DriverRouteAssignment';
 import { Store } from '../domain/models/Store';
 import { BrazilianAddressFormatter } from '../infrastructure/geocoding/BrazilianAddressFormatter';
 import { PanelResizer } from './components/PanelResizer';
@@ -12,9 +12,9 @@ const PREVIEW_DEBOUNCE_MS = 650;
 
 export class StoresView {
   private readonly container: HTMLElement;
+  private readonly historyCalculator = new StoreDriverHistoryCalculator();
   private stores: ReadonlyArray<Store> = [];
   private drivers: ReadonlyArray<Driver> = [];
-  private matrixRows: ReadonlyArray<DriverRouteAssignment> = [];
   private itineraries: ReadonlyArray<DailyItinerary> = [];
   private editingStoreId: string | null = null;
   private pendingCepAutofill = false;
@@ -72,16 +72,13 @@ export class StoresView {
     this.eventBus.on('drivers:changed', ({ drivers }) => {
       this.drivers = drivers;
       this.renderListOnly();
-    });
-
-    this.eventBus.on('matrix:changed', ({ rows }) => {
-      this.matrixRows = rows;
-      this.renderListOnly();
+      if (this.editingStoreId) this.renderDriverHistoryForStore(this.editingStoreId);
     });
 
     this.eventBus.on('itineraries:changed', ({ itineraries }) => {
       this.itineraries = itineraries;
       this.renderListOnly();
+      if (this.editingStoreId) this.renderDriverHistoryForStore(this.editingStoreId);
     });
 
     this.eventBus.on('store:address-picked-from-map', ({ fullAddress }) => {
@@ -236,9 +233,9 @@ export class StoresView {
                 title="Horário em que a loja começa a receber pedidos"
               />
             </label>
-            <div id="store-frequent-driver-field" class="readonly-preview-field is-hidden">
-              <span class="readonly-label">Motorista habitual (prévia)</span>
-              <strong id="store-frequent-driver-value">—</strong>
+            <div id="store-frequent-driver-field" class="readonly-preview-field store-history-preview-field is-hidden">
+              <span class="readonly-label">Motoristas que já atenderam esta loja</span>
+              <div id="store-frequent-driver-value"></div>
             </div>
           </div>
 
@@ -394,34 +391,45 @@ export class StoresView {
   }
 
   private findMostFrequentDriverName(storeId: string): string | null {
-    const counts = new Map<string, number>();
+    const history = this.historyCalculator.computeForStore({
+      storeId,
+      itineraries: this.itineraries,
+      drivers: this.drivers,
+    });
+    return history[0]?.driverName ?? null;
+  }
 
-    for (const row of this.matrixRows) {
-      if (!row.driverId || !row.getFilledStoreIds().includes(storeId)) continue;
-      const driver = this.drivers.find((d) => d.id === row.driverId);
-      if (driver) {
-        counts.set(driver.name, (counts.get(driver.name) ?? 0) + 1);
-      }
-    }
+  private renderDriverHistoryForStore(storeId: string): void {
+    const freqField = document.getElementById('store-frequent-driver-field');
+    const freqValue = document.getElementById('store-frequent-driver-value');
+    if (!freqField || !freqValue) return;
 
-    for (const itinerary of this.itineraries) {
-      for (const route of itinerary.routes) {
-        if (!route.storeIds.includes(storeId)) continue;
-        if (!route.driverName || route.driverName === 'Motorista não definido') continue;
-        counts.set(route.driverName, (counts.get(route.driverName) ?? 0) + 1);
-      }
-    }
-
-    let topDriver: string | null = null;
-    let maxCount = 0;
-    counts.forEach((count, name) => {
-      if (count > maxCount) {
-        maxCount = count;
-        topDriver = name;
-      }
+    const history = this.historyCalculator.computeForStore({
+      storeId,
+      itineraries: this.itineraries,
+      drivers: this.drivers,
     });
 
-    return topDriver;
+    if (history.length === 0) {
+      freqValue.innerHTML =
+        '<p class="store-driver-history-empty">Ainda sem histórico de motoristas.</p>';
+    } else {
+      freqValue.innerHTML = `
+        <ul class="store-driver-history-list">
+          ${history
+            .map(
+              (item) => `
+            <li class="store-driver-history-item">
+              <span class="store-driver-history-name">${this.escapeHtml(item.driverName)}</span>
+              <span class="store-driver-history-count">${item.count} ${item.count === 1 ? 'vez' : 'vezes'}</span>
+            </li>`
+            )
+            .join('')}
+        </ul>
+      `;
+    }
+
+    freqField.classList.remove('is-hidden');
   }
 
   private enterEditMode(store: Store): void {
@@ -437,8 +445,6 @@ export class StoresView {
     const districtInput = document.getElementById('store-district') as HTMLInputElement | null;
     const cityInput = document.getElementById('store-city') as HTMLInputElement | null;
     const receivingInput = document.getElementById('store-receiving-time') as HTMLInputElement | null;
-    const freqField = document.getElementById('store-frequent-driver-field');
-    const freqValue = document.getElementById('store-frequent-driver-value');
 
     if (title) title.textContent = 'Editar Loja';
     if (submitBtn) submitBtn.textContent = 'Salvar Alterações';
@@ -453,11 +459,7 @@ export class StoresView {
     if (cityInput) cityInput.value = parsed.city;
     if (receivingInput) receivingInput.value = store.receivingStartTime ?? '';
 
-    if (freqField && freqValue) {
-      freqValue.textContent =
-        this.findMostFrequentDriverName(store.id) ?? 'Ainda sem histórico';
-      freqField.classList.remove('is-hidden');
-    }
+    this.renderDriverHistoryForStore(store.id);
 
     this.renderListOnly();
     this.eventBus.emit('store:editing-changed', {

@@ -3052,6 +3052,10 @@ body.is-col-resizing {
   font-variant-numeric: tabular-nums;
 }
 
+.app-shell:has(.map-panel.is-open) .matrix-summary-footer {
+  margin-right: -28px;
+}
+
 .matrix-footer-left {
   display: flex;
   align-items: center;
@@ -7842,4 +7846,248 @@ body.is-chip-dragging {
   opacity: 0.45;
   cursor: not-allowed;
   pointer-events: none;
+}
+
+
+/* Square Green Card Inside Calendar Day (No Scroll) */
+.calendar-day {
+  padding: 6px;
+  gap: 4px;
+}
+
+.calendar-day-items {
+  overflow: hidden;
+}
+
+.cal-day-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.cal-itinerary-card {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: stretch;
+  gap: 0;
+  padding: 5px 7px;
+  border-radius: 6px;
+  background: #edf6f0;
+  border: 1px solid #cce3d4;
+  overflow: hidden;
+}
+
+.cal-itinerary-card:hover {
+  background: #e1f1e6;
+  border-color: #9ec9ae;
+}
+
+.cal-card-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.cal-metric-line {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 1px 0;
+  border-bottom: 1px solid rgba(30, 47, 36, 0.08);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+
+.cal-metric-line:last-child {
+  border-bottom: 0;
+}
+
+.cal-metric-label {
+  font-size: 0.62rem;
+  color: #4b6355;
+  white-space: nowrap;
+}
+
+.cal-metric-value {
+  font-size: 0.67rem;
+  font-weight: 700;
+  color: #1e2f24;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cal-metric-line.is-saving .cal-metric-value {
+  color: #047857;
+}
+
+.cal-card-icon-btn {
+  width: 21px;
+  height: 21px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  font-size: 0.92rem;
+  line-height: 1;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.cal-card-icon-btn.is-view:hover {
+  background: rgba(30, 47, 36, 0.1);
+  color: #1e2f24;
+}
+
+.cal-card-icon-btn.is-del:hover {
+  background: rgba(225, 29, 72, 0.12);
+  color: #e11d48;
+}
+
+
+/* Store Driver History List (Itinerary Store Details & Store Registration) */
+.store-driver-history-section {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.store-history-preview-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.store-driver-history-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 168px;
+  overflow-y: auto;
+}
+
+.store-driver-history-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.035);
+  border: 1px solid var(--border);
+  font-size: 0.78rem;
+}
+
+.store-driver-history-name {
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.store-driver-history-count {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--primary);
+  background: rgba(30, 47, 36, 0.08);
+  padding: 2px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.store-driver-history-empty {
+  margin: 0;
+  font-size: 0.76rem;
+  color: var(--text-secondary);
+}
+
+
+/* Separated Date Stepper Pill & Unsaved-Changes Save Button */
+.date-stepper-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 36px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.date-stepper-pill.is-loaded-date {
+  border-color: rgba(30, 47, 36, 0.28);
+}
+
+.btn-save-itinerary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 10px;
+  border: 1px solid var(--primary);
+  background: var(--primary);
+  color: #ffffff;
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.btn-save-itinerary:hover:not(:disabled) {
+  background: #274031;
+  border-color: #274031;
+}
+
+.btn-save-itinerary.is-dirty {
+  background: #f59e0b;
+  border-color: #d97706;
+  color: #1f1600;
+  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.22);
+}
+
+.btn-save-itinerary.is-dirty:hover:not(:disabled) {
+  background: #e58e07;
+  border-color: #b45309;
+}
+
+.btn-save-itinerary:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
+.save-dirty-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #78350f;
+  animation: save-dirty-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes save-dirty-pulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.8);
+  }
 }

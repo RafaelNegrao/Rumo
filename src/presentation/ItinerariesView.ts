@@ -113,19 +113,49 @@ export class ItinerariesView {
     cell: CalendarCell,
     dayItineraries: ReadonlyArray<DailyItinerary>
   ): string {
+    const primaryItinerary = dayItineraries[0] ?? null;
     const classes = [
       'calendar-day',
       cell.isCurrentMonth ? '' : 'is-outside',
       cell.isToday ? 'is-today' : '',
-      dayItineraries.length > 0 ? 'has-itinerary' : '',
+      primaryItinerary ? 'has-itinerary' : '',
     ]
       .filter(Boolean)
       .join(' ');
+
+    const headerActions = primaryItinerary
+      ? `
+        <div class="cal-day-header-actions">
+          <button
+            type="button"
+            class="cal-card-icon-btn is-view"
+            data-load-itinerary-id="${primaryItinerary.id}"
+            title="Ver itinerário"
+            aria-label="Ver itinerário"
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+              <circle cx="12" cy="12" r="3"></circle>
+            </svg>
+          </button>
+          <button
+            type="button"
+            class="cal-card-icon-btn is-del"
+            data-delete-itinerary-id="${primaryItinerary.id}"
+            title="Excluir itinerário"
+            aria-label="Excluir itinerário"
+          >
+            &times;
+          </button>
+        </div>
+      `
+      : '';
 
     return `
       <div class="${classes}" data-date="${cell.isoDate}">
         <div class="calendar-day-top">
           <span class="calendar-day-num">${cell.dayNumber}</span>
+          ${headerActions}
         </div>
         <div class="calendar-day-items">
           ${dayItineraries.map((item) => this.renderItineraryChip(item)).join('')}
@@ -135,33 +165,84 @@ export class ItinerariesView {
   }
 
   private renderItineraryChip(itinerary: DailyItinerary): string {
-    const totalKm = itinerary.getTotalDistanceKm().toFixed(1);
-    const totalDiesel = itinerary
-      .getTotalDieselCost()
-      .toFixed(2)
-      .replace('.', ',');
+    const totalKm = itinerary.getTotalDistanceKm().toLocaleString('pt-BR', {
+      minimumFractionDigits: 1,
+      maximumFractionDigits: 1,
+    });
+    const totalDiesel = itinerary.getTotalDieselCost().toLocaleString('pt-BR', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    });
+    const routeCount = itinerary.routes.length;
+    const storeCount = itinerary.routes.reduce(
+      (sum, route) => sum + route.storeIds.length,
+      0
+    );
+    const totalWeightKg = itinerary.getTotalWeightKg();
+    const weightLabel =
+      totalWeightKg >= 1000
+        ? `${(totalWeightKg / 1000).toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} t`
+        : totalWeightKg > 0
+          ? `${Math.round(totalWeightKg).toLocaleString('pt-BR')} kg`
+          : '';
+    const savingCost = this.computeItinerarySaving(itinerary);
+
+    const rows: Array<{ label: string; value: string; modifier?: string }> = [
+      { label: 'Distância', value: `${totalKm} km` },
+      { label: 'Diesel', value: `R$ ${totalDiesel}` },
+      {
+        label: 'Frota',
+        value: `${routeCount}c · ${storeCount} lojas`,
+      },
+    ];
+
+    if (weightLabel) {
+      rows.push({ label: 'Peso', value: weightLabel });
+    }
+
+    if (savingCost >= 1) {
+      rows.push({
+        label: 'Saving',
+        value: `-R$ ${savingCost.toLocaleString('pt-BR', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`,
+        modifier: 'is-saving',
+      });
+    }
+
+    const linesHtml = rows
+      .map(
+        (row) => `
+        <div class="cal-metric-line ${row.modifier ?? ''}">
+          <span class="cal-metric-label">${row.label}</span>
+          <strong class="cal-metric-value">${row.value}</strong>
+        </div>`
+      )
+      .join('');
 
     return `
       <div
-        class="cal-itinerary-pill"
+        class="cal-itinerary-pill cal-itinerary-card"
         data-load-itinerary-id="${itinerary.id}"
-        title="Clique para carregar este itinerário na Matriz"
+        title="Clique para abrir este itinerário na Matriz"
       >
-        <div class="cal-itinerary-metrics">
-          <strong class="cal-itinerary-km">${totalKm} km</strong>
-          <span class="cal-itinerary-diesel">R$ ${totalDiesel}</span>
+        <div class="cal-card-rows">
+          ${linesHtml}
         </div>
-        <button
-          type="button"
-          class="cal-itinerary-del"
-          data-delete-itinerary-id="${itinerary.id}"
-          title="Excluir itinerário"
-          aria-label="Excluir itinerário"
-        >
-          &times;
-        </button>
       </div>
     `;
+  }
+
+  private computeItinerarySaving(itinerary: DailyItinerary): number {
+    let saving = 0;
+    for (const route of itinerary.routes) {
+      const trials = route.trials ?? [];
+      if (trials.length === 0) continue;
+      const worstCost = Math.max(
+        route.estimatedDieselCost,
+        ...trials.map((trial) => trial.estimatedDieselCost)
+      );
+      saving += Math.max(0, worstCost - route.estimatedDieselCost);
+    }
+    return saving;
   }
 
   private computeMonthSummary(): string {
@@ -176,16 +257,34 @@ export class ItinerariesView {
 
     const totalKm = monthItems
       .reduce((sum, item) => sum + item.getTotalDistanceKm(), 0)
-      .toFixed(1);
+      .toLocaleString('pt-BR', {
+        minimumFractionDigits: 1,
+        maximumFractionDigits: 1,
+      });
     const totalDiesel = monthItems
       .reduce((sum, item) => sum + item.getTotalDieselCost(), 0)
-      .toFixed(2)
-      .replace('.', ',');
+      .toLocaleString('pt-BR', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      });
+    const totalWeightKg = monthItems.reduce(
+      (sum, item) => sum + item.getTotalWeightKg(),
+      0
+    );
+    const totalStores = monthItems.reduce(
+      (sum, item) =>
+        sum + item.routes.reduce((rSum, r) => rSum + r.storeIds.length, 0),
+      0
+    );
+    const weightText =
+      totalWeightKg >= 1000
+        ? `${(totalWeightKg / 1000).toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} t`
+        : `${Math.round(totalWeightKg).toLocaleString('pt-BR')} kg`;
     const countLabel = `${monthItems.length} ${monthItems.length === 1 ? 'dia' : 'dias'}`;
 
     return `
       <span class="cal-month-summary">
-        ${countLabel} · <strong>${totalKm} km</strong> · <strong>R$ ${totalDiesel}</strong>
+        ${countLabel} · <strong>${totalStores} lojas</strong> · <strong>${weightText}</strong> · <strong>${totalKm} km</strong> · <strong>R$ ${totalDiesel}</strong>
       </span>
     `;
   }
