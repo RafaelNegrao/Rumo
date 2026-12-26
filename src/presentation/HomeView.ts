@@ -2,7 +2,6 @@ import {
   DailySeriesPoint,
   HomeAnalyticsCalculator,
   HomeAnalyticsSnapshot,
-  RankedMetricItem,
 } from '../application/HomeAnalyticsCalculator';
 import { AppEvents } from '../core/events/AppEvents';
 import { EventBus } from '../core/events/EventBus';
@@ -101,32 +100,6 @@ export class HomeView {
                 <button type="button" class="home-link-btn" data-home-nav="stores">Ver lojas</button>
               </div>
               ${this.renderRegionBars(data)}
-            </section>
-          </div>
-
-          <div class="home-clean-tri-grid">
-            <section class="home-panel">
-              <div class="home-panel-head">
-                <h3>Motoristas</h3>
-                <button type="button" class="home-link-btn" data-home-nav="drivers">Ver frota</button>
-              </div>
-              ${this.renderRankedList(data.topDrivers, 'Sem dados.')}
-            </section>
-
-            <section class="home-panel">
-              <div class="home-panel-head">
-                <h3>Lojas</h3>
-                <button type="button" class="home-link-btn" data-home-nav="stores">Ver lojas</button>
-              </div>
-              ${this.renderRankedList(data.topStores, 'Sem dados.')}
-            </section>
-
-            <section class="home-panel">
-              <div class="home-panel-head">
-                <h3>Recentes</h3>
-                <button type="button" class="home-link-btn" data-home-nav="itineraries">Ver todos</button>
-              </div>
-              ${this.renderRecentItineraries(data.recentItineraries)}
             </section>
           </div>
         </div>
@@ -321,70 +294,6 @@ export class HomeView {
     return `<div class="home-region-list">${rowsHtml}</div>`;
   }
 
-  private renderRankedList(
-    items: ReadonlyArray<RankedMetricItem>,
-    emptyMessage: string
-  ): string {
-    if (items.length === 0) {
-      return `<p class="home-empty-text">${emptyMessage}</p>`;
-    }
-
-    const listHtml = items
-      .map(
-        (item, index) => `
-        <li class="home-rank-item">
-          <span class="home-rank-pos">${index + 1}</span>
-          <div class="home-rank-body">
-            <div class="home-rank-line">
-              <span class="home-rank-name">${this.escapeHtml(item.label)}</span>
-              <span class="home-rank-primary">${this.escapeHtml(item.primaryValue)}</span>
-            </div>
-            <div class="home-rank-sub">
-              <span>${this.escapeHtml(item.subtitle)}</span>
-              ${item.secondaryValue ? `<span>${this.escapeHtml(item.secondaryValue)}</span>` : ''}
-            </div>
-          </div>
-        </li>
-      `
-      )
-      .join('');
-
-    return `<ul class="home-rank-list">${listHtml}</ul>`;
-  }
-
-  private renderRecentItineraries(
-    items: ReadonlyArray<DailySeriesPoint>
-  ): string {
-    if (items.length === 0) {
-      return `<p class="home-empty-text">Nenhum itinerário salvo ainda.</p>`;
-    }
-
-    const listHtml = items
-      .map(
-        (item) => `
-        <li>
-          <button
-            type="button"
-            class="home-recent-row"
-            data-home-open-itinerary="${item.itineraryId}"
-          >
-            <div class="home-recent-date">
-              <strong>${this.formatFullDate(item.date)}</strong>
-              <span>${item.routeCount} ${item.routeCount === 1 ? 'carro' : 'carros'} · ${item.deliveryCount} lojas</span>
-            </div>
-            <div class="home-recent-metrics">
-              <strong>${this.formatKm(item.totalDistanceKm)}</strong>
-              <span>${this.formatCurrency(item.totalDieselCost)}</span>
-            </div>
-          </button>
-        </li>
-      `
-      )
-      .join('');
-
-    return `<ul class="home-recent-list">${listHtml}</ul>`;
-  }
-
   private bindDomEvents(): void {
     this.container
       .querySelectorAll<HTMLButtonElement>('[data-home-nav]')
@@ -435,12 +344,6 @@ export class HomeView {
       })} t`;
     }
     return `${Math.round(weightKg).toLocaleString('pt-BR')} kg`;
-  }
-
-  private formatFullDate(isoDate: string): string {
-    const [year, month, day] = isoDate.split('-');
-    if (!year || !month || !day) return isoDate;
-    return `${day}/${month}/${year}`;
   }
 
   private escapeHtml(value: string): string {

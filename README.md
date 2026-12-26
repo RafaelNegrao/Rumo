@@ -17,32 +17,34 @@ Posteriormente, o aplicativo foi adaptado para **Tauri v2** (com Rust, TypeScrip
 ## Showcase
 
 <p align="center">
-  <img src="./docs/showcase/01-matriz-rotas.jpg" alt="Matriz de Rotas" width="49%" />
-  <img src="./docs/showcase/02-otimizacao-ia-matriz-nxn.jpg" alt="Otimização N×N & IA" width="49%" />
+  <img src="./docs/showcase/01-visao-geral-saving.jpg" alt="Visão Geral e Saving IA" width="49%" />
+  <img src="./docs/showcase/02-matriz-rotas.jpg" alt="Matriz de Rotas" width="49%" />
 </p>
 <p align="center">
-  <img src="./docs/showcase/03-mapa-interativo.jpg" alt="Mapa Interativo" width="49%" />
-  <img src="./docs/showcase/04-pedidos-do-dia.jpg" alt="Pedidos do Dia & Frota IA" width="49%" />
+  <img src="./docs/showcase/03-otimizacao-regional-ia.jpg" alt="Otimização Regional e Critérios" width="49%" />
+  <img src="./docs/showcase/04-mapa-interativo.jpg" alt="Mapa Interativo e Arraste" width="49%" />
 </p>
 <p align="center">
-  <img src="./docs/showcase/05-calendario-itinerarios.jpg" alt="Calendário de Itinerários" width="49%" />
-  <img src="./docs/showcase/06-cadastros-sqlite.jpg" alt="Cadastros & SQLite Local" width="49%" />
+  <img src="./docs/showcase/05-assistente-ia-chat.jpg" alt="Assistente de IA Integrado" width="49%" />
+  <img src="./docs/showcase/06-calendario-itinerarios.jpg" alt="Calendário de Itinerários" width="49%" />
 </p>
 
 ## Recursos
 
-- **Matriz de rotas**: atribuição visual de entregas por motorista com métricas de distância, tempo, carga e custo de diesel.
-- **Otimização de trajeto**: ordenação e redistribuição de entregas com suporte a **Gemini IA** (e fallback local).
-- **Mapa interativo**: visualização de rotas, camadas de fluxo, trânsito, semáforos e detalhes de cada parada via **MapLibre GL**.
-- **Cadastros e configurações**: gestão de lojas, motoristas, itinerários diários, matriz/CD padrão e parâmetros operacionais.
+- **Visão Geral & Saving IA**: dashboard centralizado com distância acumulada, custo de diesel, tonelagem, cobertura por região e comparativo de economia gerada pela otimização.
+- **Matriz de rotas**: atribuição visual em grade ou cards por motorista com coluna fixa, controle de carga, horários de abertura e resumo diário em tempo real.
+- **Otimização regional & IA**: agrupamento por corredores rodoviários, critérios centralizados (prioridade, nível de pensamento 1–5, horário de recebimento e coesão regional) com **Gemini & Groq IA** (fallback automático) e solver exato **Held-Karp**.
+- **Mapa interativo**: rotas reais OSRM via **MapLibre GL**, camadas de fluxo/trânsito/semáforos, etiquetas de nome ao dar zoom e arraste direto de lojas do mapa para a tabela.
+- **Assistente de IA integrado**: chat acoplado ao menu lateral com acesso completo ao estado e ações do aplicativo.
+- **Calendário & cadastros**: histórico imutável de itinerários diários, gestão de lojas, motoristas e configurações em SQLite local.
 
 ## Stack
 
 - **Desktop**: Tauri v2 (Rust)
 - **Banco local**: SQLite (AppData)
 - **Frontend**: TypeScript + Vite
-- **Mapas e rotas**: MapLibre GL + OSRM + Nominatim / ViaCEP
-- **IA**: Google Gemini API
+- **Mapas e rotas**: MapLibre GL + OSRM + Nominatim / ViaCEP / Overpass
+- **IA**: Google Gemini API + Groq API (fallback automático)
 
 ## Como rodar
 

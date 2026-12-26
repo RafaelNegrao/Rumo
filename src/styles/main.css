@@ -7232,16 +7232,21 @@ body.is-chip-dragging {
 .home-scroll {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
-  padding: 24px 28px 32px;
+  overflow: hidden;
+  padding: 20px 32px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .home-clean-inner {
-  max-width: 1220px;
+  width: 100%;
+  max-width: 1120px;
+  max-height: 100%;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 16px;
 }
 
 .home-kpi-grid {
