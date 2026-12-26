@@ -2117,6 +2117,7 @@ export class RouteMatrixController {
         {
           departureMinutes: this.getPlannedDepartureMinutes(driver),
           unloadingMinutesPerStore: this.settings.unloadingMinutesPerStore,
+          fetchExactTrafficLights: true,
         }
       );
 

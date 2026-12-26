@@ -35,6 +35,7 @@ export interface PairwiseMatrix {
 export interface RouteCalculationOptions {
   departureMinutes?: number;
   unloadingMinutesPerStore?: number;
+  fetchExactTrafficLights?: boolean;
 }
 
 export interface IRoutingProvider {

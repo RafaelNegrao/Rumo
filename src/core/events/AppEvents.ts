@@ -17,6 +17,8 @@ export type NavigationTab =
   | 'drivers'
   | 'settings';
 
+export type MapStyleMode = 'streets' | 'satellite' | 'gps-3d' | 'dark';
+
 export interface MapLayerOptions {
   showFlow: boolean;
   showTraffic: boolean;
@@ -114,6 +116,7 @@ export interface AppEvents {
   'map:clicked': { coordinate: Coordinate };
   'map:close-requested': void;
   'map:layers-changed': { layers: MapLayerOptions };
+  'map:style-changed': { style: MapStyleMode };
   'map:store-details-changed': { details: StoreMapDetails | null };
   'map:route-schedule-changed': { schedule: RouteScheduleOverlay | null };
   'map:visibility-changed': {

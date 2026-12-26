@@ -1,9 +1,14 @@
 import maplibregl, { GeoJSONSource, LngLatBounds, Marker } from 'maplibre-gl';
-import { AppEvents, MapLayerOptions } from '../core/events/AppEvents';
+import {
+  AppEvents,
+  MapLayerOptions,
+  MapStyleMode,
+} from '../core/events/AppEvents';
 import { EventBus } from '../core/events/EventBus';
 import { Coordinate } from '../domain/models/Coordinate';
 import { RoutePlan } from '../domain/models/RoutePlan';
 import { Waypoint } from '../domain/models/Waypoint';
+import { MapStyleCatalog } from '../infrastructure/map/MapStyleCatalog';
 
 const DEFAULT_CENTER: [number, number] = [-46.6333, -23.5505];
 const DEFAULT_ZOOM = 11;
@@ -48,6 +53,7 @@ const FLOW_DASH_FRAMES: ReadonlyArray<number[]> = [
 export class MapView {
   private readonly map: maplibregl.Map;
   private defaultCenter: [number, number] = DEFAULT_CENTER;
+  private currentStyleMode: MapStyleMode = 'streets';
   private markers: Marker[] = [];
   private alertMarkers: Marker[] = [];
   private currentWaypoints: ReadonlyArray<Waypoint> = [];
@@ -107,16 +113,17 @@ export class MapView {
 
   private registerMapEvents(): void {
     this.map.addControl(
-      new maplibregl.NavigationControl({ showCompass: false }),
+      new maplibregl.NavigationControl({ showCompass: true }),
       'bottom-right'
     );
 
-    this.map.on('load', () => {
+    this.map.on('style.load', () => {
       this.isStyleLoaded = true;
       this.initializeRouteLayers();
-      if (this.pendingRoute) {
-        this.renderRoute(this.pendingRoute);
-        this.pendingRoute = null;
+      const routeToRestore = this.pendingRoute ?? this.currentRoute;
+      this.pendingRoute = null;
+      if (routeToRestore) {
+        this.renderRoute(routeToRestore, false);
       }
     });
 
@@ -174,6 +181,10 @@ export class MapView {
     this.eventBus.on('map:layers-changed', ({ layers }) => {
       this.layers = layers;
       this.applyLayerOptions();
+    });
+
+    this.eventBus.on('map:style-changed', ({ style }) => {
+      this.applyMapStyle(style);
     });
 
     this.eventBus.on('settings:changed', ({ settings }) => {
@@ -471,7 +482,30 @@ export class MapView {
     return el;
   }
 
-  private renderRoute(routePlan: RoutePlan): void {
+  private applyMapStyle(mode: MapStyleMode): void {
+    if (mode === this.currentStyleMode) return;
+    const prevDef = MapStyleCatalog.getById(this.currentStyleMode);
+    const nextDef = MapStyleCatalog.getById(mode);
+    this.currentStyleMode = mode;
+
+    const sameBaseStyle =
+      typeof prevDef.style === 'string'
+        ? prevDef.style === nextDef.style
+        : typeof nextDef.style !== 'string';
+
+    if (!sameBaseStyle) {
+      this.isStyleLoaded = false;
+      this.map.setStyle(nextDef.style);
+    }
+
+    this.map.easeTo({
+      pitch: nextDef.pitch,
+      bearing: nextDef.bearing,
+      duration: 420,
+    });
+  }
+
+  private renderRoute(routePlan: RoutePlan, fitCamera = true): void {
     if (!this.isStyleLoaded) {
       this.pendingRoute = routePlan;
       return;
@@ -519,8 +553,10 @@ export class MapView {
     });
 
     this.applyLayerOptions();
-    this.map.resize();
-    this.fitRouteBounds(routePlan, 450);
+    if (fitCamera) {
+      this.map.resize();
+      this.fitRouteBounds(routePlan, 450);
+    }
   }
 
   private fitRouteBounds(routePlan: RoutePlan, duration = 450): void {

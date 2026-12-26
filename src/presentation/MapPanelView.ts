@@ -1,15 +1,18 @@
 import {
   AppEvents,
   MapLayerOptions,
+  MapStyleMode,
   RouteScheduleOverlay,
   StoreMapDetails,
 } from '../core/events/AppEvents';
 import { EventBus } from '../core/events/EventBus';
 import { RoutePlan } from '../domain/models/RoutePlan';
+import { MapStyleCatalog } from '../infrastructure/map/MapStyleCatalog';
 import { PanelResizer } from './components/PanelResizer';
 import { MapView } from './MapView';
 
 const LAYERS_STORAGE_KEY = 'rumo:map-layers';
+const MAP_STYLE_STORAGE_KEY = 'rumo:map-style';
 
 const DEFAULT_LAYERS: MapLayerOptions = {
   showFlow: true,
@@ -32,6 +35,7 @@ export class MapPanelView {
   private readonly optimizeBtn: HTMLButtonElement;
   private readonly mapView: MapView;
   private layers: MapLayerOptions;
+  private mapStyle: MapStyleMode;
   private isLayersMenuOpen = false;
   private lastRoutePlan: RoutePlan | null = null;
   private lastSchedule: RouteScheduleOverlay | null = null;
@@ -90,6 +94,7 @@ export class MapPanelView {
     updateHeaderOffset();
 
     this.layers = this.loadLayers();
+    this.mapStyle = this.loadMapStyle();
     this.mapView = new MapView(mapContainerId, eventBus);
     this.viewportResizeObserver = new ResizeObserver(() => {
       if (this.panel.classList.contains('is-open')) {
@@ -114,6 +119,26 @@ export class MapPanelView {
     this.bindDomEvents();
     this.registerBusListeners();
     this.eventBus.emit('map:layers-changed', { layers: this.layers });
+    if (this.mapStyle !== 'streets') {
+      this.eventBus.emit('map:style-changed', { style: this.mapStyle });
+    }
+  }
+
+  private loadMapStyle(): MapStyleMode {
+    try {
+      const saved = localStorage.getItem(MAP_STYLE_STORAGE_KEY);
+      if (
+        saved === 'streets' ||
+        saved === 'satellite' ||
+        saved === 'gps-3d' ||
+        saved === 'dark'
+      ) {
+        return saved;
+      }
+      return 'streets';
+    } catch {
+      return 'streets';
+    }
   }
 
   private loadLayers(): MapLayerOptions {
@@ -152,6 +177,24 @@ export class MapPanelView {
       ${
         this.isLayersMenuOpen
           ? `<div class="map-layers-popover">
+              <div class="map-style-section">
+                <span class="map-layers-section-label">Tipo de mapa</span>
+                <div class="map-style-grid">
+                  ${MapStyleCatalog.getAll()
+                    .map(
+                      (mode) => `
+                    <button
+                      type="button"
+                      class="map-style-btn ${this.mapStyle === mode.id ? 'is-active' : ''}"
+                      data-map-style="${mode.id}"
+                    >
+                      ${mode.label}
+                    </button>`
+                    )
+                    .join('')}
+                </div>
+              </div>
+              <div class="map-layers-divider"></div>
               ${this.renderLayerSwitch('showFlow', 'Fluxo da rota', this.layers.showFlow)}
               ${this.renderLayerSwitch('showTraffic', 'Trânsito', this.layers.showTraffic)}
               ${this.renderLayerSwitch('showTrafficLights', 'Faróis', this.layers.showTrafficLights)}
@@ -167,6 +210,24 @@ export class MapPanelView {
       this.isLayersMenuOpen = !this.isLayersMenuOpen;
       this.renderLayersControl();
     });
+
+    this.layersSlot
+      .querySelectorAll<HTMLButtonElement>('[data-map-style]')
+      .forEach((button) => {
+        button.addEventListener('click', (event) => {
+          event.stopPropagation();
+          const style = button.dataset.mapStyle as MapStyleMode | undefined;
+          if (!style || style === this.mapStyle) return;
+          this.mapStyle = style;
+          try {
+            localStorage.setItem(MAP_STYLE_STORAGE_KEY, style);
+          } catch {
+            // Ignore storage errors
+          }
+          this.eventBus.emit('map:style-changed', { style });
+          this.renderLayersControl();
+        });
+      });
 
     this.layersSlot
       .querySelectorAll<HTMLInputElement>('[data-layer-key]')

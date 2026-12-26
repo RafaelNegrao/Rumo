@@ -8199,7 +8199,9 @@ body.is-chip-dragging {
   z-index: 9;
   width: var(--matrix-driver-col);
   flex: 0 0 var(--matrix-driver-col);
-  padding: 9px 14px;
+  display: flex;
+  align-items: stretch;
+  padding: 0;
   font-size: 0.72rem;
   font-weight: 700;
   text-transform: uppercase;
@@ -8207,6 +8209,22 @@ body.is-chip-dragging {
   color: var(--text-secondary);
   background: #f8fafc;
   border-right: 1px solid var(--border);
+}
+
+.matrix-grid-head-index {
+  width: 38px;
+  flex: 0 0 38px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-right: 1px solid var(--border);
+}
+
+.matrix-grid-head-driver-label {
+  flex: 1;
+  padding: 9px 14px;
+  display: flex;
+  align-items: center;
 }
 
 .matrix-grid-head-stops {
@@ -8421,12 +8439,28 @@ body.is-chip-dragging {
 
 /* Matrix Driver Cell — Style 04 (Badge % de Carga + Hover Clean) */
 .routes-board-scroll.is-matrix-grid {
-  --matrix-driver-col: 316px;
+  --matrix-driver-col: 350px;
 }
 
 .routes-board-scroll.is-matrix-grid .route-row-driver {
-  padding: 10px 14px;
+  padding: 0;
+  align-items: stretch;
   cursor: grab;
+}
+
+.routes-board-scroll.is-matrix-grid .matrix-row-index-cell {
+  width: 38px;
+  flex: 0 0 38px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-right: 1px solid var(--border);
+  background: rgba(248, 250, 252, 0.7);
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  user-select: none;
 }
 
 .routes-board-scroll.is-matrix-grid .route-row-driver .row-drag-handle {
@@ -8434,10 +8468,12 @@ body.is-chip-dragging {
 }
 
 .routes-board-scroll.is-matrix-grid .driver-column-body {
-  width: 100%;
+  flex: 1;
   min-width: 0;
+  padding: 10px 14px;
   display: flex;
   flex-direction: column;
+  justify-content: center;
   gap: 6px;
 }
 
@@ -8445,19 +8481,29 @@ body.is-chip-dragging {
   position: relative;
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 8px;
   min-height: 24px;
+}
+
+.routes-board-scroll.is-matrix-grid .driver-grid-index {
+  width: 22px;
+  height: 22px;
+  font-size: 0.72rem;
+  border-radius: 6px;
+  flex-shrink: 0;
 }
 
 .routes-board-scroll.is-matrix-grid .driver-select-btn {
   flex: 1;
   min-width: 0;
-  padding: 0;
+  padding: 2px 6px;
+  margin-left: -6px;
   height: auto;
-  min-height: 22px;
+  min-height: 24px;
   justify-content: flex-start;
   gap: 5px;
+  border-radius: 6px;
 }
 
 .routes-board-scroll.is-matrix-grid .driver-select-btn .cell-text {
@@ -8538,6 +8584,13 @@ body.is-chip-dragging {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  padding: 0;
+  margin: 0;
+}
+
+.routes-board-scroll.is-matrix-grid .driver-plate-tag {
+  padding: 0;
+  margin: 0;
 }
 
 .routes-board-scroll.is-matrix-grid .matrix-meta-right {
@@ -8687,4 +8740,80 @@ body.is-chip-dragging {
 /* Keep pin icon spacing clear inside address autocomplete input */
 .entity-form .gmaps-search-input {
   padding-left: 36px;
+}
+
+
+/* Duplicate store warning indicator across itinerary */
+.chip-duplicate-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #d97706;
+  flex-shrink: 0;
+}
+
+.store-chip.is-duplicate-store {
+  background: #fffbeb;
+  border-color: #fcd34d;
+}
+
+.routes-board-scroll.is-matrix-grid .store-chip.is-duplicate-store {
+  background: rgba(245, 158, 11, 0.09);
+  border-right-color: var(--border);
+}
+
+.routes-board-scroll.is-matrix-grid .store-chip.is-duplicate-store:hover {
+  background: rgba(245, 158, 11, 0.15);
+}
+
+
+/* Map Style Mode Selector inside Camadas Popover */
+.map-style-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.map-layers-section-label {
+  font-size: 0.67rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-secondary);
+}
+
+.map-style-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.map-style-btn {
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: #f8fafc;
+  color: var(--text-secondary);
+  font-size: 0.74rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.map-style-btn:hover {
+  border-color: rgba(30, 47, 36, 0.3);
+  color: var(--text);
+}
+
+.map-style-btn.is-active {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #ffffff;
+}
+
+.map-layers-divider {
+  height: 1px;
+  background: var(--border);
+  margin: 4px 0;
 }

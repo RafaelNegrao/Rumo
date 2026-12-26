@@ -294,6 +294,7 @@ export class RouteMatrixView {
 
     const weightRange = this.computeWeightRange();
     const matrixStopColumns = this.computeMatrixStopColumns();
+    const storeTotalCounts = this.computeStoreTotalCounts();
 
     for (let i = 0; i < this.rows.length; i++) {
       const row = this.rows[i];
@@ -313,7 +314,8 @@ export class RouteMatrixView {
         i,
         weightRange,
         new Map(),
-        matrixStopColumns
+        matrixStopColumns,
+        storeTotalCounts
       ).trim();
       const nextBlock = template.content.firstElementChild as HTMLElement | null;
       if (!nextBlock) continue;
@@ -341,6 +343,7 @@ export class RouteMatrixView {
     const hasSelectedDate = Boolean(this.selectedDate);
     const weightRange = this.computeWeightRange();
     const matrixStopColumns = this.computeMatrixStopColumns();
+    const storeTotalCounts = this.computeStoreTotalCounts();
     const globalStoreOccurrences = new Map<string, number>();
     const bodyRows = hasSelectedDate
       ? this.rows
@@ -350,7 +353,8 @@ export class RouteMatrixView {
               rowIndex,
               weightRange,
               globalStoreOccurrences,
-              matrixStopColumns
+              matrixStopColumns,
+              storeTotalCounts
             )
           )
           .join('')
@@ -874,10 +878,23 @@ export class RouteMatrixView {
 
     return `
       <div class="matrix-grid-header" role="row">
-        <div class="matrix-grid-head-driver">Motorista</div>
+        <div class="matrix-grid-head-driver">
+          <span class="matrix-grid-head-index">#</span>
+          <span class="matrix-grid-head-driver-label">Motorista</span>
+        </div>
         <div class="matrix-grid-head-stops">${stopHeaders}</div>
       </div>
     `;
+  }
+
+  private computeStoreTotalCounts(): Map<string, number> {
+    const counts = new Map<string, number>();
+    for (const row of this.rows) {
+      for (const storeId of row.getFilledStoreIds()) {
+        counts.set(storeId, (counts.get(storeId) ?? 0) + 1);
+      }
+    }
+    return counts;
   }
 
   private renderRow(
@@ -885,7 +902,8 @@ export class RouteMatrixView {
     rowIndex: number,
     weightRange: { min: number; max: number },
     storeOccurrences: Map<string, number> = new Map(),
-    matrixStopColumns = 6
+    matrixStopColumns = 6,
+    storeTotalCounts: ReadonlyMap<string, number> = new Map()
   ): string {
     const isActive = row.id === this.activeRowId;
     const isThinking = this.optimizingRowIds.has(row.id);
@@ -986,9 +1004,20 @@ export class RouteMatrixView {
         );
         const weightTooltip =
           weight > 0 ? `${weight} kg` : 'Sem peso';
+        const totalStoreCount = storeTotalCounts.get(storeId) ?? 1;
+        const isDuplicate = totalStoreCount > 1;
+        const duplicateIconHtml = isDuplicate
+          ? `<span class="chip-duplicate-icon" title="Loja duplicada no itinerário (${totalStoreCount}x)" aria-label="Loja duplicada (${totalStoreCount}x)">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+                <line x1="12" y1="9" x2="12" y2="13"></line>
+                <line x1="12" y1="17" x2="12.01" y2="17"></line>
+              </svg>
+            </span>`
+          : '';
         return `
           <div
-            class="store-chip"
+            class="store-chip ${isDuplicate ? 'is-duplicate-store' : ''}"
             data-chip-key="${storeId}#${occurrence}"
             data-chip-row="${row.id}"
             data-chip-index="${index}"
@@ -996,6 +1025,7 @@ export class RouteMatrixView {
           >
             <span class="chip-num">${index + 1}</span>
             <span class="chip-label">${this.escapeHtml(storeName)}</span>
+            ${duplicateIconHtml}
             <button
               type="button"
               class="chip-weight-meter ${levelClass}"
@@ -1127,6 +1157,10 @@ export class RouteMatrixView {
                 <polyline points="20 6 9 17 4 12"></polyline>
               </svg>
             </span>
+            ${this.layoutMode === 'rows'
+        ? `<div class="matrix-row-index-cell" aria-label="Motorista ${rowIndex + 1}">${rowIndex + 1}</div>`
+        : ''
+      }
             <div class="driver-column-body">
               <div class="driver-header-row">
                 ${this.layoutMode === 'columns'

@@ -10,6 +10,7 @@ import {
 import { Coordinate } from '../../domain/models/Coordinate';
 import { TruckProfile } from '../../domain/models/TruckProfile';
 import { Waypoint } from '../../domain/models/Waypoint';
+import { OsmTrafficSignalsClient } from './OsmTrafficSignalsClient';
 
 interface OsrmIntersection {
   location?: [number, number];
@@ -71,6 +72,8 @@ const URBAN_ROAD_DETOUR_FACTOR = 1.28;
 const FALLBACK_AVERAGE_SPEED_KMH = 45;
 
 export class OsrmRoutingProvider implements IRoutingProvider {
+  private readonly osmSignalsClient = new OsmTrafficSignalsClient();
+
   public async calculateRoute(
     waypoints: ReadonlyArray<Waypoint>,
     truckProfile: TruckProfile,
@@ -255,24 +258,39 @@ export class OsrmRoutingProvider implements IRoutingProvider {
       speedsMps,
       rushMultiplier
     );
+    let trafficLightLocations = best.friction.trafficLightLocations;
+    let estimatedTrafficLights = best.friction.estimatedTrafficLights;
+
+    if (options?.fetchExactTrafficLights) {
+      const exactSignals = await this.osmSignalsClient.fetchAlongRoute(geometry);
+      if (exactSignals !== null) {
+        trafficLightLocations = exactSignals;
+        estimatedTrafficLights = exactSignals.length;
+      }
+    }
+
     const alerts = this.detectRouteAlerts(
       waypoints,
       best.route.legs ?? [],
       trafficSegments,
       truckProfile,
       rushMultiplier,
-      best.friction,
+      {
+        ...best.friction,
+        estimatedTrafficLights,
+        trafficLightLocations,
+      },
       options
     );
 
     return {
       geometry,
       trafficSegments,
-      trafficLightLocations: best.friction.trafficLightLocations,
+      trafficLightLocations,
       alerts,
       totalDistanceKm: best.totalDistanceKm,
       estimatedDurationMinutes: best.estimatedDurationMinutes,
-      estimatedTrafficLights: best.friction.estimatedTrafficLights,
+      estimatedTrafficLights,
       heavyManeuvers: best.friction.heavyManeuvers,
     };
   }
