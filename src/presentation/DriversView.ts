@@ -1,16 +1,19 @@
 import { AppEvents } from '../core/events/AppEvents';
 import { EventBus } from '../core/events/EventBus';
 import { Driver } from '../domain/models/Driver';
-import { TruckProfile } from '../domain/models/TruckProfile';
+import {
+  DEFAULT_VEHICLE_CAPACITY_KG,
+  TruckProfile,
+} from '../domain/models/TruckProfile';
 import { PanelResizer } from './components/PanelResizer';
-
-const PREVIEW_DEBOUNCE_MS = 650;
 
 export class DriversView {
   private readonly container: HTMLElement;
   private drivers: ReadonlyArray<Driver> = [];
   private editingDriverId: string | null = null;
-  private debounceTimer: number | null = null;
+  private searchQuery = '';
+  private defaultVehicleCapacityKg = DEFAULT_VEHICLE_CAPACITY_KG;
+  private defaultDepartureTime = '06:00';
 
   constructor(
     containerId: string,
@@ -54,18 +57,21 @@ export class DriversView {
       this.renderListOnly();
     });
 
-    this.eventBus.on('driver:origin-resolved', ({ fullAddress }) => {
-      const resolvedEl = document.getElementById('driver-origin-resolved');
-      if (resolvedEl) {
-        resolvedEl.textContent = fullAddress;
-        resolvedEl.classList.remove('is-hidden');
+    this.eventBus.on('settings:changed', ({ settings }) => {
+      this.defaultVehicleCapacityKg = settings.defaultVehicleCapacityKg;
+      this.defaultDepartureTime = settings.defaultDepartureTime;
+      const hint = document.getElementById('driver-departure-default-hint');
+      if (hint) {
+        hint.textContent = `Horário de partida (padrão: ${this.defaultDepartureTime})`;
       }
+      if (!this.editingDriverId) {
+        this.setInput('driver-weight', String(this.defaultVehicleCapacityKg));
+      }
+      this.renderListOnly();
     });
   }
 
   private renderShell(): void {
-    const defaults = TruckProfile.createDefault();
-
     this.container.innerHTML = `
       <div class="workspace-header">
         <h2>Motoristas</h2>
@@ -75,69 +81,58 @@ export class DriversView {
       <div class="crud-split">
         <form id="driver-form" class="crud-card crud-form-pane entity-form">
           <h3 id="driver-form-title">Novo Motorista</h3>
-          <input
-            id="driver-name"
-            type="text"
-            placeholder="Nome completo do motorista"
-            required
-          />
-          <div class="form-row-2">
+          <label class="metric-input">
+            <span>Nome completo</span>
             <input
-              id="driver-plate"
+              id="driver-name"
               type="text"
-              placeholder="Placa (opcional)"
+              placeholder="Ex: João Silva"
+              required
             />
-            <select id="driver-cnh">
-              <option value="C">CNH Cat. C</option>
-              <option value="D">CNH Cat. D</option>
-              <option value="E" selected>CNH Cat. E</option>
-            </select>
-          </div>
-          <input
-            id="driver-phone"
-            type="tel"
-            placeholder="Telefone / WhatsApp (opcional)"
-          />
-
-          <div class="truck-subblock">
+          </label>
+          <div class="form-row-2">
             <label class="metric-input">
-              <span>Peso suportado pelo caminhão</span>
-              <div class="input-unit">
-                <input id="driver-weight" type="number" step="any" min="0" value="${defaults.weightTons}" />
-                <em>t</em>
-              </div>
+              <span>Placa (opcional)</span>
+              <input
+                id="driver-plate"
+                type="text"
+                placeholder="Ex: ABC-1D23"
+              />
+            </label>
+            <label class="metric-input">
+              <span>Categoria CNH</span>
+              <select id="driver-cnh">
+                <option value="C">CNH Cat. C</option>
+                <option value="D">CNH Cat. D</option>
+                <option value="E" selected>CNH Cat. E</option>
+              </select>
             </label>
           </div>
+          <label class="metric-input">
+            <span>Telefone / WhatsApp (opcional)</span>
+            <input
+              id="driver-phone"
+              type="tel"
+              placeholder="(11) 99999-9999"
+            />
+          </label>
 
-          <div class="truck-subblock">
-            <span class="truck-drawer-header">Local de saída próprio (opcional)</span>
-            <div class="address-field-row">
+          <div class="form-row-2">
+            <label class="metric-input">
+              <span>Peso suportado pelo veículo</span>
+              <div class="input-unit">
+                <input id="driver-weight" type="number" step="1" min="1" value="${this.defaultVehicleCapacityKg}" />
+                <em>kg</em>
+              </div>
+            </label>
+            <label class="metric-input">
+              <span id="driver-departure-default-hint">Horário de partida (padrão: ${this.defaultDepartureTime})</span>
               <input
-                id="driver-origin-address"
-                type="text"
-                placeholder="CEP ou endereço (vazio = Matriz)"
+                id="driver-departure-time"
+                type="time"
+                title="Deixe em branco para usar o horário padrão definido em Configurações"
               />
-              <input
-                id="driver-origin-number"
-                class="input-street-number"
-                type="text"
-                placeholder="Nº"
-              />
-              <button
-                type="button"
-                id="driver-origin-preview-btn"
-                class="btn-icon-square"
-                title="Ver local de saída no mapa"
-                aria-label="Ver local de saída no mapa"
-              >
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <polygon points="1 6 1 22 8 18 16 22 23 18 23 2 16 6 8 2 1 6"></polygon>
-                  <line x1="8" y1="2" x2="8" y2="18"></line>
-                  <line x1="16" y1="6" x2="16" y2="22"></line>
-                </svg>
-              </button>
-            </div>
-            <div id="driver-origin-resolved" class="resolved-address-box is-hidden"></div>
+            </label>
           </div>
 
           <div class="form-actions-row">
@@ -150,6 +145,19 @@ export class DriversView {
 
         <div class="crud-card crud-list-card">
           <h3>Motoristas Cadastrados</h3>
+          <div class="entity-search-wrap">
+            <svg class="entity-search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="8"></circle>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+            </svg>
+            <input
+              id="drivers-search-input"
+              type="search"
+              class="entity-search-input"
+              placeholder="Buscar motorista por nome, placa ou CNH..."
+              aria-label="Buscar motoristas"
+            />
+          </div>
           <div id="drivers-list-slot" class="entity-list-slot"></div>
         </div>
       </div>
@@ -157,9 +165,22 @@ export class DriversView {
   }
 
   private renderListOnly(): void {
+    const query = this.searchQuery.trim().toLowerCase();
+    const filteredDrivers = query
+      ? this.drivers.filter(
+          (driver) =>
+            driver.name.toLowerCase().includes(query) ||
+            driver.plate.toLowerCase().includes(query) ||
+            driver.licenseCategory.toLowerCase().includes(query) ||
+            driver.phone.toLowerCase().includes(query)
+        )
+      : this.drivers;
+
     const badge = document.getElementById('drivers-count-badge');
     if (badge) {
-      badge.textContent = `${this.drivers.length} ${this.drivers.length === 1 ? 'motorista' : 'motoristas'}`;
+      badge.textContent = query
+        ? `${filteredDrivers.length}/${this.drivers.length}`
+        : `${this.drivers.length} ${this.drivers.length === 1 ? 'motorista' : 'motoristas'}`;
     }
 
     const slot = document.getElementById('drivers-list-slot');
@@ -169,25 +190,36 @@ export class DriversView {
       slot.innerHTML = `
         <div class="empty-card">
           <strong>Nenhum motorista cadastrado</strong>
-          <p>Cadastre seus motoristas e caminhões ao lado para montar as rotas.</p>
+          <p>Cadastre seus motoristas e veículos ao lado para montar as rotas.</p>
         </div>
       `;
       return;
     }
 
-    const items = this.drivers
+    if (filteredDrivers.length === 0) {
+      slot.innerHTML = `
+        <div class="empty-card">
+          <strong>Nenhum motorista encontrado</strong>
+          <p>Tente buscar por outro nome, placa, CNH ou telefone.</p>
+        </div>
+      `;
+      return;
+    }
+
+    const items = filteredDrivers
       .map((driver) => {
+        const departureLabel = driver.departureTime
+          ? `Saída ${driver.departureTime}`
+          : `Saída ${this.defaultDepartureTime} (padrão)`;
         const meta = [
           driver.plate,
           `CNH ${driver.licenseCategory}`,
-          `Capacidade ${driver.truckProfile.weightTons}t`,
+          `Capacidade ${driver.truckProfile.getCapacityKg()} kg`,
+          departureLabel,
         ]
           .filter(Boolean)
           .join(' · ');
 
-        const originText = driver.customOrigin
-          ? `Saída própria: ${driver.customOrigin.address}`
-          : 'Saída: Matriz padrão';
         const isEditing = driver.id === this.editingDriverId;
 
         return `
@@ -195,7 +227,6 @@ export class DriversView {
             <div class="entity-info">
               <strong class="entity-title">${this.escapeHtml(driver.name)}</strong>
               <span class="entity-sub">${this.escapeHtml(meta)}</span>
-              <span class="entity-sub" title="${this.escapeHtml(originText)}">${this.escapeHtml(originText)}</span>
             </div>
             <div class="entity-actions">
               <button
@@ -263,9 +294,8 @@ export class DriversView {
     this.setInput('driver-plate', driver.plate);
     this.setInput('driver-cnh', driver.licenseCategory);
     this.setInput('driver-phone', driver.phone);
-    this.setInput('driver-weight', String(driver.truckProfile.weightTons));
-    this.setInput('driver-origin-address', driver.customOrigin?.address ?? '');
-    this.setInput('driver-origin-number', '');
+    this.setInput('driver-weight', String(driver.truckProfile.getCapacityKg()));
+    this.setInput('driver-departure-time', driver.departureTime ?? '');
 
     this.renderListOnly();
     document.getElementById('driver-name')?.focus();
@@ -278,51 +308,28 @@ export class DriversView {
     const submitBtn = document.getElementById('driver-submit-btn');
     const cancelBtn = document.getElementById('driver-cancel-btn');
     const form = document.getElementById('driver-form') as HTMLFormElement | null;
-    const resolvedEl = document.getElementById('driver-origin-resolved');
 
     if (title) title.textContent = 'Novo Motorista';
     if (submitBtn) submitBtn.textContent = 'Cadastrar Motorista';
     cancelBtn?.classList.add('is-hidden');
     form?.reset();
-    if (resolvedEl) {
-      resolvedEl.textContent = '';
-      resolvedEl.classList.add('is-hidden');
-    }
+    this.setInput('driver-weight', String(this.defaultVehicleCapacityKg));
 
     this.renderListOnly();
   }
 
   private bindFormEvents(): void {
     const form = document.getElementById('driver-form') as HTMLFormElement | null;
-    const originAddrInput = document.getElementById(
-      'driver-origin-address'
-    ) as HTMLInputElement | null;
-    const originNumInput = document.getElementById(
-      'driver-origin-number'
-    ) as HTMLInputElement | null;
-    const previewBtn = document.getElementById('driver-origin-preview-btn');
     const cancelBtn = document.getElementById('driver-cancel-btn');
+    const searchInput = document.getElementById(
+      'drivers-search-input'
+    ) as HTMLInputElement | null;
 
-    const triggerPreview = (): void => {
-      const address = originAddrInput?.value.trim() ?? '';
-      const streetNumber = originNumInput?.value.trim() ?? '';
-      if (address.length < 4) return;
-      this.eventBus.emit('driver:origin-preview-requested', {
-        address,
-        streetNumber,
-      });
-    };
+    searchInput?.addEventListener('input', () => {
+      this.searchQuery = searchInput.value;
+      this.renderListOnly();
+    });
 
-    const schedulePreview = (): void => {
-      if (this.debounceTimer !== null) {
-        window.clearTimeout(this.debounceTimer);
-      }
-      this.debounceTimer = window.setTimeout(triggerPreview, PREVIEW_DEBOUNCE_MS);
-    };
-
-    originAddrInput?.addEventListener('input', schedulePreview);
-    originNumInput?.addEventListener('input', schedulePreview);
-    previewBtn?.addEventListener('click', triggerPreview);
     cancelBtn?.addEventListener('click', () => this.exitEditMode());
 
     form?.addEventListener('submit', (event) => {
@@ -331,13 +338,14 @@ export class DriversView {
       const plate = this.readInput('driver-plate');
       const licenseCategory = this.readInput('driver-cnh') || 'E';
       const phone = this.readInput('driver-phone');
-      const originAddress = this.readInput('driver-origin-address');
-      const originNumber = this.readInput('driver-origin-number');
       if (!name) return;
 
-      const truckProfile = new TruckProfile({
-        weightTons: this.readNumber('driver-weight', 23),
-      });
+      const capacityKg = this.readNumber(
+        'driver-weight',
+        this.defaultVehicleCapacityKg
+      );
+      const departureTime = this.readInput('driver-departure-time');
+      const truckProfile = TruckProfile.fromCapacityKg(capacityKg);
 
       if (this.editingDriverId) {
         this.eventBus.emit('driver:update-requested', {
@@ -347,8 +355,9 @@ export class DriversView {
           plate,
           phone,
           truckProfile,
-          originAddress,
-          originNumber,
+          originAddress: '',
+          originNumber: '',
+          departureTime,
         });
       } else {
         this.eventBus.emit('driver:create-requested', {
@@ -357,8 +366,9 @@ export class DriversView {
           plate,
           phone,
           truckProfile,
-          originAddress,
-          originNumber,
+          originAddress: '',
+          originNumber: '',
+          departureTime,
         });
       }
 

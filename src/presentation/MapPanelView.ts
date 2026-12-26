@@ -1,6 +1,7 @@
 import {
   AppEvents,
   MapLayerOptions,
+  RouteScheduleOverlay,
   StoreMapDetails,
 } from '../core/events/AppEvents';
 import { EventBus } from '../core/events/EventBus';
@@ -15,6 +16,7 @@ const DEFAULT_LAYERS: MapLayerOptions = {
   showTraffic: true,
   showTrafficLights: true,
   showAlerts: true,
+  showSchedule: true,
 };
 
 export class MapPanelView {
@@ -32,6 +34,10 @@ export class MapPanelView {
   private layers: MapLayerOptions;
   private isLayersMenuOpen = false;
   private lastRoutePlan: RoutePlan | null = null;
+  private lastSchedule: RouteScheduleOverlay | null = null;
+  private readonly headerResizeObserver: ResizeObserver;
+  private readonly headerMutationObserver: MutationObserver;
+  private readonly viewportResizeObserver: ResizeObserver;
 
   constructor(
     panelId: string,
@@ -47,9 +53,53 @@ export class MapPanelView {
     this.layersSlot = this.requireElement('map-layers-control');
     this.storeDetailsSlot = this.requireElement('map-store-details-slot');
     this.optimizeBtn = this.requireElement('map-optimize-btn') as HTMLButtonElement;
+    const appShell = this.panel.closest<HTMLElement>('.app-shell');
+    const workspace = appShell?.querySelector<HTMLElement>('.workspace');
+    if (!appShell || !workspace) {
+      throw new Error('App shell or workspace not found');
+    }
+
+    let observedHeader: HTMLElement | null = null;
+    const updateHeaderOffset = (): void => {
+      const header = workspace.querySelector<HTMLElement>(
+        '.workspace-view:not(.is-hidden) .workspace-header'
+      );
+      if (header !== observedHeader) {
+        this.headerResizeObserver.disconnect();
+        observedHeader = header;
+        if (header) this.headerResizeObserver.observe(header);
+      }
+      if (header) {
+        appShell.style.setProperty(
+          '--map-panel-top-offset',
+          `${header.getBoundingClientRect().height}px`
+        );
+      } else {
+        appShell.style.setProperty('--map-panel-top-offset', '0px');
+      }
+    };
+    this.headerResizeObserver = new ResizeObserver(updateHeaderOffset);
+    this.headerMutationObserver = new MutationObserver(updateHeaderOffset);
+    this.headerMutationObserver.observe(workspace, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ['class'],
+    });
+    window.addEventListener('resize', updateHeaderOffset);
+    updateHeaderOffset();
 
     this.layers = this.loadLayers();
     this.mapView = new MapView(mapContainerId, eventBus);
+    this.viewportResizeObserver = new ResizeObserver(() => {
+      if (this.panel.classList.contains('is-open')) {
+        this.mapView.resize();
+      }
+    });
+    const viewport = this.panel.querySelector<HTMLElement>('.map-viewport');
+    if (viewport) {
+      this.viewportResizeObserver.observe(viewport);
+    }
     this.resizer = new PanelResizer({
       handle: this.resizerHandle,
       target: this.panel,
@@ -76,6 +126,7 @@ export class MapPanelView {
         showTraffic: parsed.showTraffic ?? true,
         showTrafficLights: parsed.showTrafficLights ?? true,
         showAlerts: parsed.showAlerts ?? true,
+        showSchedule: parsed.showSchedule ?? true,
       };
     } catch {
       return { ...DEFAULT_LAYERS };
@@ -105,6 +156,7 @@ export class MapPanelView {
               ${this.renderLayerSwitch('showTraffic', 'Trânsito', this.layers.showTraffic)}
               ${this.renderLayerSwitch('showTrafficLights', 'Faróis', this.layers.showTrafficLights)}
               ${this.renderLayerSwitch('showAlerts', 'Problemas', this.layers.showAlerts)}
+              ${this.renderLayerSwitch('showSchedule', 'Entregas e horários', this.layers.showSchedule)}
             </div>`
           : ''
       }
@@ -194,8 +246,16 @@ export class MapPanelView {
       this.renderSummary(routePlan);
     });
 
+    this.eventBus.on('map:route-schedule-changed', ({ schedule }) => {
+      this.lastSchedule = schedule;
+      if (this.lastRoutePlan) {
+        this.renderSummary(this.lastRoutePlan);
+      }
+    });
+
     this.eventBus.on('route:cleared', () => {
       this.lastRoutePlan = null;
+      this.lastSchedule = null;
       this.feedbackSlot.innerHTML = '';
       this.summarySlot.innerHTML = '';
     });
@@ -265,7 +325,13 @@ export class MapPanelView {
           </div>
           <div class="store-detail-card">
             <span class="store-detail-label">Previsão de chegada</span>
-            <strong class="store-detail-value">${this.escapeHtml(details.eta ?? '—')}</strong>
+            <strong class="store-detail-value">${this.escapeHtml(
+              details.eta
+                ? details.waitMinutes && details.waitMinutes > 0
+                  ? `${details.eta} (espera ${this.formatDuration(details.waitMinutes)})`
+                  : details.eta
+                : '—'
+            )}</strong>
           </div>
           <div class="store-detail-card">
             <span class="store-detail-label">Coordenadas</span>
@@ -323,6 +389,22 @@ export class MapPanelView {
         : `<div class="route-alerts-ok">Trânsito livre sem alertas na rota</div>`
       : '';
 
+    const scheduleHtml =
+      this.layers.showSchedule &&
+      this.lastSchedule &&
+      this.lastSchedule.stops.length > 0
+        ? this.renderScheduleTimeline(this.lastSchedule)
+        : '';
+
+    const returnKpiHtml = this.lastSchedule?.estimatedFinishTime
+      ? `
+          <div class="kpi-divider"></div>
+          <div class="kpi">
+            <span class="kpi-value">${this.escapeHtml(this.lastSchedule.estimatedFinishTime)}</span>
+            <span class="kpi-label">Retorno est.</span>
+          </div>`
+      : '';
+
     this.summarySlot.innerHTML = `
       <div class="route-summary">
         <div class="summary-top">
@@ -344,8 +426,90 @@ export class MapPanelView {
             <span class="kpi-value"><small>R$</small> ${dieselFormatted}</span>
             <span class="kpi-label">Diesel est.</span>
           </div>
+          ${returnKpiHtml}
         </div>
+        ${scheduleHtml}
         ${alertsHtml}
+      </div>
+    `;
+  }
+
+  private renderScheduleTimeline(schedule: RouteScheduleOverlay): string {
+    const unloadingMin = schedule.unloadingMinutesPerStore ?? 0;
+
+    const stopRowsHtml = schedule.stops
+      .map((stop) => {
+        const travelRow =
+          stop.travelMinutes && stop.travelMinutes > 0
+            ? `<li class="map-sched-node is-substep">
+                <span class="map-sched-time"></span>
+                <span class="map-sched-axis" aria-hidden="true"><span class="map-sched-bullet"></span></span>
+                <span class="map-sched-substep-label">Deslocamento · ${this.formatDuration(stop.travelMinutes)}</span>
+              </li>`
+            : '';
+
+        const opensLabel = stop.opensAt
+          ? `<span class="map-sched-opens">abre ${this.escapeHtml(stop.opensAt)}</span>`
+          : '';
+        const waitRow =
+          stop.waitMinutes > 0
+            ? `<li class="map-sched-node is-wait">
+                <span class="map-sched-time">${this.escapeHtml(stop.opensAt ?? '')}</span>
+                <span class="map-sched-axis" aria-hidden="true"><span class="map-sched-bullet"></span></span>
+                <span class="map-sched-name">Espera até abertura · ${this.formatDuration(stop.waitMinutes)}</span>
+              </li>`
+            : '';
+
+        const unloadingRow =
+          unloadingMin > 0
+            ? `<li class="map-sched-node is-substep">
+                <span class="map-sched-time"></span>
+                <span class="map-sched-axis" aria-hidden="true"><span class="map-sched-bullet"></span></span>
+                <span class="map-sched-substep-label">Descarregamento · ${this.formatDuration(unloadingMin)}</span>
+              </li>`
+            : '';
+
+        return `
+          ${travelRow}
+          <li class="map-sched-node">
+            <span class="map-sched-time">${this.escapeHtml(stop.eta)}</span>
+            <span class="map-sched-axis" aria-hidden="true"><span class="map-sched-bullet"></span></span>
+            <span class="map-sched-name">${stop.order}. ${this.escapeHtml(stop.name)} ${opensLabel}</span>
+          </li>
+          ${waitRow}
+          ${unloadingRow}
+        `;
+      })
+      .join('');
+
+    const returnTravelRow =
+      schedule.returnTravelMinutes && schedule.returnTravelMinutes > 0
+        ? `<li class="map-sched-node is-substep">
+            <span class="map-sched-time"></span>
+            <span class="map-sched-axis" aria-hidden="true"><span class="map-sched-bullet"></span></span>
+            <span class="map-sched-substep-label">Deslocamento · ${this.formatDuration(schedule.returnTravelMinutes)}</span>
+          </li>`
+        : '';
+
+    return `
+      <div class="map-schedule-timeline">
+        <div class="map-sched-header">
+          <span>Entregas e horários simulados</span>
+        </div>
+        <ul class="map-sched-list">
+          <li class="map-sched-node is-endpoint">
+            <span class="map-sched-time">${this.escapeHtml(schedule.departureTime)}</span>
+            <span class="map-sched-axis" aria-hidden="true"><span class="map-sched-bullet"></span></span>
+            <span class="map-sched-name">Saída</span>
+          </li>
+          ${stopRowsHtml}
+          ${returnTravelRow}
+          <li class="map-sched-node is-endpoint is-finish">
+            <span class="map-sched-time">${this.escapeHtml(schedule.estimatedFinishTime)}</span>
+            <span class="map-sched-axis" aria-hidden="true"><span class="map-sched-bullet"></span></span>
+            <span class="map-sched-name">Término estimado</span>
+          </li>
+        </ul>
       </div>
     `;
   }

@@ -1,11 +1,15 @@
 import { AppEvents } from '../core/events/AppEvents';
 import { EventBus } from '../core/events/EventBus';
 import { IGeocoder } from '../domain/interfaces/IGeocoder';
+import { IKeyValueStore } from '../domain/interfaces/IKeyValueStore';
 import { IRepository } from '../domain/interfaces/IRepository';
 import { AppSettings } from '../domain/models/AppSettings';
 import { Coordinate } from '../domain/models/Coordinate';
 import { OriginLocation } from '../domain/models/OriginLocation';
 import { Waypoint } from '../domain/models/Waypoint';
+import { BrazilianAddressFormatter } from '../infrastructure/geocoding/BrazilianAddressFormatter';
+
+const DEFAULT_DEPARTURE_STATE_KEY = 'default-departure-time';
 
 interface HqPreviewSnapshot {
   cacheKey: string;
@@ -23,10 +27,15 @@ export class SettingsController {
   constructor(
     private readonly eventBus: EventBus<AppEvents>,
     private readonly repository: IRepository<AppSettings>,
-    private readonly geocoder: IGeocoder
+    private readonly geocoder: IGeocoder,
+    private readonly stateStore: IKeyValueStore
   ) {
     const stored = this.repository.getAll();
-    this.settings = stored[0] ?? AppSettings.createDefault();
+    const baseSettings = stored[0] ?? AppSettings.createDefault();
+    const savedDeparture = this.stateStore.get<string>(DEFAULT_DEPARTURE_STATE_KEY);
+    this.settings = savedDeparture
+      ? baseSettings.withDepartureTime(savedDeparture)
+      : baseSettings;
     this.registerEventListeners();
   }
 
@@ -58,13 +67,25 @@ export class SettingsController {
 
     this.eventBus.on(
       'settings:fuel-save-requested',
-      ({ dieselPricePerLiter, truckKmPerLiter, unloadingMinutesPerStore }) => {
+      ({
+        dieselPricePerLiter,
+        truckKmPerLiter,
+        unloadingMinutesPerStore,
+        defaultVehicleCapacityKg,
+        defaultDepartureTime,
+      }) => {
         this.settings = this.settings.withOperationConfig(
           dieselPricePerLiter,
           truckKmPerLiter,
-          unloadingMinutesPerStore
+          unloadingMinutesPerStore,
+          defaultVehicleCapacityKg,
+          defaultDepartureTime
         );
         this.repository.saveAll([this.settings]);
+        this.stateStore.set(
+          DEFAULT_DEPARTURE_STATE_KEY,
+          this.settings.defaultDepartureTime
+        );
         this.eventBus.emit('settings:changed', { settings: this.settings });
       }
     );
@@ -192,6 +213,16 @@ export class SettingsController {
   }
 
   private buildCacheKey(address: string, streetNumber: string): string {
-    return `${address.trim().toLowerCase()}|${streetNumber.trim().toLowerCase()}`;
+    const parsed = BrazilianAddressFormatter.parseAddress(address, streetNumber);
+    if (parsed.isCepOnly) {
+      return `cep:${parsed.cepDigits}|num:${parsed.number.toLowerCase()}`;
+    }
+    return [
+      BrazilianAddressFormatter.normalizeForComparison(parsed.street),
+      parsed.number.toLowerCase(),
+      BrazilianAddressFormatter.normalizeForComparison(parsed.district),
+      BrazilianAddressFormatter.normalizeForComparison(parsed.city),
+      parsed.cepDigits,
+    ].join('|');
   }
 }

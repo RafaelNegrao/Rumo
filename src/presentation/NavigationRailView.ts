@@ -9,6 +9,13 @@ interface NavItemConfig {
 
 const TOP_NAV_ITEMS: ReadonlyArray<NavItemConfig> = [
   {
+    tab: 'home',
+    label: 'Início',
+    icon: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M3 9.5L12 3l9 6.5V20a1 1 0 0 1-1 1h-5.5v-6.5h-5V21H4a1 1 0 0 1-1-1V9.5z"></path>
+    </svg>`,
+  },
+  {
     tab: 'routes',
     label: 'Rotas',
     icon: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -52,7 +59,7 @@ const TOP_NAV_ITEMS: ReadonlyArray<NavItemConfig> = [
 
 export class NavigationRailView {
   private readonly container: HTMLElement;
-  private activeTab: NavigationTab = 'routes';
+  private activeTab: NavigationTab = 'home';
 
   constructor(
     containerId: string,
@@ -94,17 +101,6 @@ export class NavigationRailView {
       <div class="rail-group">
         <button
           type="button"
-          class="rail-btn"
-          id="rail-optimize-btn"
-          data-tooltip="Otimizar rota"
-          aria-label="Otimizar rota"
-        >
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
-          </svg>
-        </button>
-        <button
-          type="button"
           class="rail-btn ${this.activeTab === 'settings' ? 'is-active' : ''}"
           data-nav-tab="settings"
           data-tooltip="Configurações (Matriz)"
@@ -133,10 +129,5 @@ export class NavigationRailView {
           this.eventBus.emit('nav:tab-changed', { tab });
         });
       });
-
-    document.getElementById('rail-optimize-btn')?.addEventListener('click', () => {
-      this.eventBus.emit('nav:tab-changed', { tab: 'routes' });
-      this.eventBus.emit('matrix:optimize-all-requested', undefined);
-    });
   }
 }

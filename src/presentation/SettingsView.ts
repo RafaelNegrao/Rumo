@@ -79,39 +79,45 @@ export class SettingsView {
               </div>
               <div id="hq-current-slot"></div>
               <form id="hq-form" class="entity-form">
-                <input
-                  id="hq-name"
-                  type="text"
-                  placeholder="Nome da Matriz (ex: Matriz / CD Central)"
-                  value="Matriz"
-                />
-                <div class="address-field-row">
+                <label class="metric-input">
+                  <span>Nome da Matriz</span>
                   <input
-                    id="hq-address"
+                    id="hq-name"
                     type="text"
-                    placeholder="CEP ou endereço da Matriz"
-                    required
+                    placeholder="Ex: Matriz / CD Central"
+                    value="Matriz"
                   />
-                  <input
-                    id="hq-number"
-                    class="input-street-number"
-                    type="text"
-                    placeholder="Nº"
-                    title="Número"
-                  />
-                  <button
-                    type="button"
-                    id="hq-preview-btn"
-                    class="btn-icon-square"
-                    title="Localizar Matriz no mapa"
-                    aria-label="Localizar Matriz no mapa"
-                  >
-                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                      <polygon points="1 6 1 22 8 18 16 22 23 18 23 2 16 6 8 2 1 6"></polygon>
-                      <line x1="8" y1="2" x2="8" y2="18"></line>
-                      <line x1="16" y1="6" x2="16" y2="22"></line>
-                    </svg>
-                  </button>
+                </label>
+                <div class="metric-input">
+                  <label for="hq-address"><span>CEP ou endereço da Matriz</span></label>
+                  <div class="address-field-row">
+                    <input
+                      id="hq-address"
+                      type="text"
+                      placeholder="Digite o CEP ou endereço"
+                      required
+                    />
+                    <input
+                      id="hq-number"
+                      class="input-street-number"
+                      type="text"
+                      placeholder="Nº"
+                      title="Número"
+                    />
+                    <button
+                      type="button"
+                      id="hq-preview-btn"
+                      class="btn-icon-square"
+                      title="Localizar Matriz no mapa"
+                      aria-label="Localizar Matriz no mapa"
+                    >
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <polygon points="1 6 1 22 8 18 16 22 23 18 23 2 16 6 8 2 1 6"></polygon>
+                        <line x1="8" y1="2" x2="8" y2="18"></line>
+                        <line x1="16" y1="6" x2="16" y2="22"></line>
+                      </svg>
+                    </button>
+                  </div>
                 </div>
                 <div id="hq-resolved-preview" class="resolved-address-box is-hidden"></div>
                 <div class="settings-actions-right">
@@ -147,6 +153,17 @@ export class SettingsView {
                       <input id="unloading-minutes" type="number" step="1" min="0" value="20" />
                       <em>min</em>
                     </div>
+                  </label>
+                  <label class="metric-input">
+                    <span>Capacidade padrão do veículo</span>
+                    <div class="input-unit">
+                      <input id="default-vehicle-capacity" type="number" step="1" min="1" value="2000" />
+                      <em>kg</em>
+                    </div>
+                  </label>
+                  <label class="metric-input">
+                    <span>Horário de saída padrão</span>
+                    <input id="default-departure-time" type="time" value="06:00" />
                   </label>
                 </div>
                 <div class="settings-actions-right">
@@ -300,10 +317,22 @@ export class SettingsView {
     const unloadInput = document.getElementById(
       'unloading-minutes'
     ) as HTMLInputElement | null;
+    const capacityInput = document.getElementById(
+      'default-vehicle-capacity'
+    ) as HTMLInputElement | null;
+    const departureInput = document.getElementById(
+      'default-departure-time'
+    ) as HTMLInputElement | null;
     if (priceInput) priceInput.value = String(this.settings.dieselPricePerLiter);
     if (kmInput) kmInput.value = String(this.settings.truckKmPerLiter);
     if (unloadInput) {
       unloadInput.value = String(this.settings.unloadingMinutesPerStore);
+    }
+    if (capacityInput) {
+      capacityInput.value = String(this.settings.defaultVehicleCapacityKg);
+    }
+    if (departureInput) {
+      departureInput.value = this.settings.defaultDepartureTime;
     }
   }
 
@@ -414,14 +443,32 @@ export class SettingsView {
         (document.getElementById('unloading-minutes') as HTMLInputElement | null)
           ?.value
       );
+      const defaultVehicleCapacityKg = Number(
+        (
+          document.getElementById(
+            'default-vehicle-capacity'
+          ) as HTMLInputElement | null
+        )?.value
+      );
+      const defaultDepartureTime =
+        (
+          document.getElementById(
+            'default-departure-time'
+          ) as HTMLInputElement | null
+        )?.value.trim() || '06:00';
       if (!Number.isFinite(price) || price <= 0) return;
       if (!Number.isFinite(kmPerLiter) || kmPerLiter <= 0) return;
       if (!Number.isFinite(unloadingMinutes) || unloadingMinutes < 0) return;
+      if (!Number.isFinite(defaultVehicleCapacityKg) || defaultVehicleCapacityKg <= 0) {
+        return;
+      }
 
       this.eventBus.emit('settings:fuel-save-requested', {
         dieselPricePerLiter: price,
         truckKmPerLiter: kmPerLiter,
         unloadingMinutesPerStore: unloadingMinutes,
+        defaultVehicleCapacityKg: Math.round(defaultVehicleCapacityKg),
+        defaultDepartureTime,
       });
 
       const badge = document.getElementById('fuel-saved-badge');

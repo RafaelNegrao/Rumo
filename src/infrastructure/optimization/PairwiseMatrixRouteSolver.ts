@@ -1,0 +1,501 @@
+import { OptimizationPriority } from '../../core/events/AppEvents';
+import { PairwiseMatrix } from '../../domain/interfaces/IRoutingProvider';
+
+export interface PairwiseSolverInput {
+  readonly stopCount: number;
+  readonly hasOrigin: boolean;
+  readonly hasReturn: boolean;
+  readonly matrix: PairwiseMatrix;
+  readonly stopReceivingMinutes: ReadonlyArray<number | null>;
+  readonly departureMinutes: number;
+  readonly unloadingMinutesPerStore: number;
+  readonly dieselPricePerLiter: number;
+  readonly truckKmPerLiter: number;
+  readonly priority: OptimizationPriority;
+}
+
+export interface PairwiseCandidateSolution {
+  readonly label: string;
+  readonly orderedStopIndices: number[];
+}
+
+const EXACT_HELD_KARP_LIMIT = 12;
+const EXPRESSWAY_REFERENCE_KMH = 65;
+
+export class PairwiseMatrixRouteSolver {
+  public solveCandidates(
+    input: PairwiseSolverInput
+  ): PairwiseCandidateSolution[] {
+    if (input.stopCount <= 1) {
+      return [
+        {
+          label: 'Matriz N×N (Ótima)',
+          orderedStopIndices: Array.from(
+            { length: input.stopCount },
+            (_, idx) => idx
+          ),
+        },
+      ];
+    }
+
+    const candidates: PairwiseCandidateSolution[] = [];
+    const seen = new Set<string>();
+
+    const pushUnique = (label: string, order: number[]): void => {
+      if (order.length !== input.stopCount) return;
+      const key = order.join(',');
+      if (seen.has(key)) return;
+      seen.add(key);
+      candidates.push({ label, orderedStopIndices: order });
+    };
+
+    pushUnique(
+      'Matriz N×N (Ótima)',
+      this.solveForPriority(input, input.priority)
+    );
+
+    if (input.priority !== 'shortest') {
+      pushUnique(
+        'Matriz N×N (Menor km)',
+        this.solveForPriority(input, 'shortest')
+      );
+    }
+
+    if (input.priority !== 'fastest') {
+      pushUnique(
+        'Matriz N×N (Mais rápida)',
+        this.solveForPriority(input, 'fastest')
+      );
+    }
+
+    if (input.priority !== 'fewest-lights') {
+      pushUnique(
+        'Matriz N×N (Menos faróis)',
+        this.solveForPriority(input, 'fewest-lights')
+      );
+    }
+
+    if (input.priority !== 'cheapest') {
+      pushUnique(
+        'Matriz N×N (Menor diesel)',
+        this.solveForPriority(input, 'cheapest')
+      );
+    }
+
+    const insertionOrder = this.refineWithLocalSearch(
+      this.buildMultiStartInsertionOrder(input, input.priority),
+      input,
+      input.priority
+    );
+    pushUnique('Inserção Global (N×N)', insertionOrder);
+
+    return candidates;
+  }
+
+  public solveForPriority(
+    input: PairwiseSolverInput,
+    priority: OptimizationPriority
+  ): number[] {
+    if (input.stopCount <= 1) {
+      return Array.from({ length: input.stopCount }, (_, idx) => idx);
+    }
+
+    if (input.stopCount <= EXACT_HELD_KARP_LIMIT) {
+      const exactOrder = this.solveExactHeldKarp(input, priority);
+      return this.refineWithLocalSearch(exactOrder, input, priority);
+    }
+
+    const initial = this.buildMultiStartInsertionOrder(input, priority);
+    return this.refineWithLocalSearch(initial, input, priority);
+  }
+
+  private solveExactHeldKarp(
+    input: PairwiseSolverInput,
+    priority: OptimizationPriority
+  ): number[] {
+    const n = input.stopCount;
+    const stateCount = 1 << n;
+    const dp = new Float64Array(stateCount * n).fill(Number.POSITIVE_INFINITY);
+    const arrival = new Float64Array(stateCount * n).fill(0);
+    const parent = new Int16Array(stateCount * n).fill(-1);
+
+    const originIdx = input.hasOrigin ? 0 : -1;
+    const returnIdx = input.hasReturn
+      ? (input.hasOrigin ? 1 : 0) + n
+      : -1;
+    const toMatrixIdx = (stopIdx: number): number =>
+      input.hasOrigin ? stopIdx + 1 : stopIdx;
+
+    for (let i = 0; i < n; i += 1) {
+      const mask = 1 << i;
+      const cell = mask * n + i;
+      const mIdx = toMatrixIdx(i);
+
+      const legCost =
+        originIdx >= 0 ? this.computeEdgeCost(originIdx, mIdx, input, priority) : 0;
+      const legMinutes =
+        originIdx >= 0 ? input.matrix.durationsMinutes[originIdx][mIdx] : 0;
+
+      const arriveMin = input.departureMinutes + legMinutes;
+      const opensAt = input.stopReceivingMinutes[i];
+      const waitMin =
+        opensAt !== null && arriveMin < opensAt ? opensAt - arriveMin : 0;
+
+      dp[cell] = legCost + this.computeWaitPenalty(waitMin, priority);
+      arrival[cell] =
+        arriveMin + waitMin + input.unloadingMinutesPerStore;
+    }
+
+    for (let mask = 1; mask < stateCount; mask += 1) {
+      for (let last = 0; last < n; last += 1) {
+        if ((mask & (1 << last)) === 0) continue;
+
+        const fromCell = mask * n + last;
+        const currentCost = dp[fromCell];
+        if (!Number.isFinite(currentCost)) continue;
+
+        const currentDepart = arrival[fromCell];
+        const fromMatrix = toMatrixIdx(last);
+
+        for (let next = 0; next < n; next += 1) {
+          if ((mask & (1 << next)) !== 0) continue;
+
+          const nextMask = mask | (1 << next);
+          const toCell = nextMask * n + next;
+          const toMatrix = toMatrixIdx(next);
+
+          const legCost = this.computeEdgeCost(
+            fromMatrix,
+            toMatrix,
+            input,
+            priority
+          );
+          const legMinutes =
+            input.matrix.durationsMinutes[fromMatrix][toMatrix];
+          const arriveMin = currentDepart + legMinutes;
+          const opensAt = input.stopReceivingMinutes[next];
+          const waitMin =
+            opensAt !== null && arriveMin < opensAt ? opensAt - arriveMin : 0;
+
+          const candidateCost =
+            currentCost + legCost + this.computeWaitPenalty(waitMin, priority);
+
+          if (candidateCost < dp[toCell]) {
+            dp[toCell] = candidateCost;
+            arrival[toCell] =
+              arriveMin + waitMin + input.unloadingMinutesPerStore;
+            parent[toCell] = last;
+          }
+        }
+      }
+    }
+
+    const fullMask = stateCount - 1;
+    let bestLast = 0;
+    let bestTotal = Number.POSITIVE_INFINITY;
+
+    for (let last = 0; last < n; last += 1) {
+      const cell = fullMask * n + last;
+      let total = dp[cell];
+      if (returnIdx >= 0) {
+        total += this.computeEdgeCost(
+          toMatrixIdx(last),
+          returnIdx,
+          input,
+          priority
+        );
+      }
+      if (total < bestTotal) {
+        bestTotal = total;
+        bestLast = last;
+      }
+    }
+
+    const order: number[] = new Array<number>(n);
+    let currMask = fullMask;
+    let currStop = bestLast;
+
+    for (let pos = n - 1; pos >= 0; pos -= 1) {
+      order[pos] = currStop;
+      const prevStop = parent[currMask * n + currStop];
+      currMask ^= 1 << currStop;
+      currStop = prevStop;
+    }
+
+    return order;
+  }
+
+  private buildMultiStartInsertionOrder(
+    input: PairwiseSolverInput,
+    priority: OptimizationPriority
+  ): number[] {
+    const n = input.stopCount;
+    let bestOrder: number[] = [];
+    let bestScore = Number.POSITIVE_INFINITY;
+
+    // Test every stop as initial seed (comparing each stop mutually against all others)
+    for (let seed = 0; seed < n; seed += 1) {
+      const route = [seed];
+      const remaining = new Set<number>();
+      for (let i = 0; i < n; i += 1) {
+        if (i !== seed) remaining.add(i);
+      }
+
+      while (remaining.size > 0) {
+        let bestCandidate = -1;
+        let bestInsertPos = 0;
+        let bestDelta = Number.POSITIVE_INFINITY;
+
+        for (const candidate of remaining) {
+          for (let pos = 0; pos <= route.length; pos += 1) {
+            const delta = this.computeInsertionDelta(
+              route,
+              pos,
+              candidate,
+              input,
+              priority
+            );
+            if (delta < bestDelta) {
+              bestDelta = delta;
+              bestCandidate = candidate;
+              bestInsertPos = pos;
+            }
+          }
+        }
+
+        route.splice(bestInsertPos, 0, bestCandidate);
+        remaining.delete(bestCandidate);
+      }
+
+      const totalScore = this.evaluateSequenceScore(route, input, priority);
+      if (totalScore < bestScore) {
+        bestScore = totalScore;
+        bestOrder = route;
+      }
+    }
+
+    return bestOrder;
+  }
+
+  private computeInsertionDelta(
+    route: ReadonlyArray<number>,
+    insertPos: number,
+    candidateStop: number,
+    input: PairwiseSolverInput,
+    priority: OptimizationPriority
+  ): number {
+    const n = input.stopCount;
+    const originIdx = input.hasOrigin ? 0 : -1;
+    const returnIdx = input.hasReturn
+      ? (input.hasOrigin ? 1 : 0) + n
+      : -1;
+    const toMatrixIdx = (stopIdx: number): number =>
+      input.hasOrigin ? stopIdx + 1 : stopIdx;
+
+    const prevMatrixIdx =
+      insertPos === 0 ? originIdx : toMatrixIdx(route[insertPos - 1]);
+    const nextMatrixIdx =
+      insertPos === route.length ? returnIdx : toMatrixIdx(route[insertPos]);
+    const candMatrixIdx = toMatrixIdx(candidateStop);
+
+    const addedBefore =
+      prevMatrixIdx >= 0
+        ? this.computeEdgeCost(prevMatrixIdx, candMatrixIdx, input, priority)
+        : 0;
+    const addedAfter =
+      nextMatrixIdx >= 0
+        ? this.computeEdgeCost(candMatrixIdx, nextMatrixIdx, input, priority)
+        : 0;
+    const removedDirect =
+      prevMatrixIdx >= 0 && nextMatrixIdx >= 0
+        ? this.computeEdgeCost(prevMatrixIdx, nextMatrixIdx, input, priority)
+        : 0;
+
+    return addedBefore + addedAfter - removedDirect;
+  }
+
+  private refineWithLocalSearch(
+    initial: ReadonlyArray<number>,
+    input: PairwiseSolverInput,
+    priority: OptimizationPriority
+  ): number[] {
+    let best = [...initial];
+    let bestScore = this.evaluateSequenceScore(best, input, priority);
+    const n = best.length;
+    if (n < 2) return best;
+
+    let improved = true;
+    let guard = 0;
+
+    while (improved && guard < 40) {
+      improved = false;
+      guard += 1;
+
+      // 1. Or-opt: relocate chains of size 1, 2, or 3 to every other slot (ideal for asymmetric streets)
+      for (const chainLen of [1, 2, 3]) {
+        if (chainLen >= n) continue;
+
+        for (let start = 0; start <= n - chainLen; start += 1) {
+          const chain = best.slice(start, start + chainLen);
+          const without = [
+            ...best.slice(0, start),
+            ...best.slice(start + chainLen),
+          ];
+
+          for (let dest = 0; dest <= without.length; dest += 1) {
+            if (dest === start) continue;
+            const candidate = [
+              ...without.slice(0, dest),
+              ...chain,
+              ...without.slice(dest),
+            ];
+            const score = this.evaluateSequenceScore(
+              candidate,
+              input,
+              priority
+            );
+            if (score + 1e-6 < bestScore) {
+              best = candidate;
+              bestScore = score;
+              improved = true;
+              break;
+            }
+          }
+          if (improved) break;
+        }
+        if (improved) break;
+      }
+
+      if (improved) continue;
+
+      // 2. Directed 2-opt: test segment reversals using exact asymmetric matrix costs
+      for (let i = 0; i < n - 1; i += 1) {
+        for (let j = i + 1; j < n; j += 1) {
+          const candidate = [
+            ...best.slice(0, i),
+            ...best.slice(i, j + 1).reverse(),
+            ...best.slice(j + 1),
+          ];
+          const score = this.evaluateSequenceScore(candidate, input, priority);
+          if (score + 1e-6 < bestScore) {
+            best = candidate;
+            bestScore = score;
+            improved = true;
+            break;
+          }
+        }
+        if (improved) break;
+      }
+    }
+
+    return best;
+  }
+
+  private evaluateSequenceScore(
+    order: ReadonlyArray<number>,
+    input: PairwiseSolverInput,
+    priority: OptimizationPriority
+  ): number {
+    const n = input.stopCount;
+    if (order.length === 0) return 0;
+
+    const originIdx = input.hasOrigin ? 0 : -1;
+    const returnIdx = input.hasReturn
+      ? (input.hasOrigin ? 1 : 0) + n
+      : -1;
+    const toMatrixIdx = (stopIdx: number): number =>
+      input.hasOrigin ? stopIdx + 1 : stopIdx;
+
+    let totalCost = 0;
+    let currentMinutes = input.departureMinutes;
+    let prevMatrixIdx = originIdx;
+
+    for (const stopIdx of order) {
+      const currMatrixIdx = toMatrixIdx(stopIdx);
+      if (prevMatrixIdx >= 0) {
+        totalCost += this.computeEdgeCost(
+          prevMatrixIdx,
+          currMatrixIdx,
+          input,
+          priority
+        );
+        currentMinutes +=
+          input.matrix.durationsMinutes[prevMatrixIdx][currMatrixIdx];
+      }
+
+      const opensAt = input.stopReceivingMinutes[stopIdx];
+      const waitMin =
+        opensAt !== null && currentMinutes < opensAt
+          ? opensAt - currentMinutes
+          : 0;
+
+      totalCost += this.computeWaitPenalty(waitMin, priority);
+      currentMinutes += waitMin + input.unloadingMinutesPerStore;
+      prevMatrixIdx = currMatrixIdx;
+    }
+
+    if (returnIdx >= 0 && prevMatrixIdx >= 0) {
+      totalCost += this.computeEdgeCost(
+        prevMatrixIdx,
+        returnIdx,
+        input,
+        priority
+      );
+    }
+
+    return totalCost;
+  }
+
+  private computeEdgeCost(
+    fromIdx: number,
+    toIdx: number,
+    input: PairwiseSolverInput,
+    priority: OptimizationPriority
+  ): number {
+    if (fromIdx === toIdx) return 0;
+
+    const km = input.matrix.distancesKm[fromIdx]?.[toIdx] ?? 0;
+    const minutes = input.matrix.durationsMinutes[fromIdx]?.[toIdx] ?? 0;
+    const freeFlowMinutes = (km / EXPRESSWAY_REFERENCE_KMH) * 60;
+    const urbanDelayMinutes = Math.max(0, minutes - freeFlowMinutes);
+    const estimatedLights = urbanDelayMinutes * 1.35 + km * 0.45;
+    const kmPerLiter = input.truckKmPerLiter > 0 ? input.truckKmPerLiter : 3.5;
+    const dieselCost =
+      (km / kmPerLiter + estimatedLights * 0.032) * input.dieselPricePerLiter;
+
+    switch (priority) {
+      case 'shortest':
+        return km;
+      case 'fastest':
+        return minutes;
+      case 'cheapest':
+        return dieselCost;
+      case 'fewest-lights':
+        return estimatedLights + km * 0.05;
+      case 'balanced':
+      default:
+        return dieselCost + minutes * 0.12;
+    }
+  }
+
+  private computeWaitPenalty(
+    waitMinutes: number,
+    priority: OptimizationPriority
+  ): number {
+    if (waitMinutes <= 0) return 0;
+    switch (priority) {
+      case 'fastest':
+        return waitMinutes;
+      case 'balanced':
+        return waitMinutes * 0.85;
+      case 'cheapest':
+        return waitMinutes * 0.25;
+      case 'shortest':
+        return waitMinutes * 0.12;
+      case 'fewest-lights':
+        return waitMinutes * 0.35;
+      default:
+        return waitMinutes * 0.6;
+    }
+  }
+}

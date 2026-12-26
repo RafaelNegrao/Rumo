@@ -1,5 +1,7 @@
 import {
   AppEvents,
+  DailyOrderItem,
+  OptimizationPriority,
   RouteTrialEntry,
   RowRouteMetrics,
   StopScheduleItem,
@@ -8,9 +10,11 @@ import { EventBus } from '../core/events/EventBus';
 import {
   FleetDeliveryItemInput,
   FleetDriverInput,
+  FleetRowAssignment,
   IFleetOptimizer,
 } from '../domain/interfaces/IFleetOptimizer';
 import { IGeocoder } from '../domain/interfaces/IGeocoder';
+import { IKeyValueStore } from '../domain/interfaces/IKeyValueStore';
 import { IRepository } from '../domain/interfaces/IRepository';
 import { IRouteOptimizer } from '../domain/interfaces/IRouteOptimizer';
 import { IRoutingProvider } from '../domain/interfaces/IRoutingProvider';
@@ -30,13 +34,21 @@ import { Waypoint } from '../domain/models/Waypoint';
 import {
   assignRandomStoreWeights,
   generateRandomStoreWeightKg,
+  simulateDailyOrders,
 } from '../infrastructure/seed/RandomWeightsTestHelper';
+import { PairwiseFleetClusterer } from '../infrastructure/optimization/PairwiseFleetClusterer';
+import { PairwiseMatrixRouteSolver } from '../infrastructure/optimization/PairwiseMatrixRouteSolver';
+import { RouteTrialEvaluator } from './RouteTrialEvaluator';
 
 const INITIAL_COLUMNS = 6;
-const INITIAL_ROWS = 4;
-const ENDPOINTS_STORAGE_KEY = 'rumo:matrix-endpoints';
-const OPTIMIZE_MODE_STORAGE_KEY = 'rumo:optimize-redistribute';
-const ROW_METRICS_STORAGE_KEY = 'rumo:row-metrics';
+const INITIAL_ROWS = 1;
+const ENDPOINTS_STATE_KEY = 'matrix-endpoints';
+const OPTIMIZE_MODE_STATE_KEY = 'optimize-redistribute';
+const OPTIMIZATION_PRIORITY_STATE_KEY = 'optimization-priority';
+const RESPECT_RECEIVING_HOURS_STATE_KEY = 'respect-receiving-hours';
+const ROW_METRICS_STATE_KEY = 'row-metrics';
+const ROW_TRIALS_STATE_KEY = 'row-trials';
+const DAILY_ORDERS_STATE_KEY = 'daily-orders';
 
 export class RouteMatrixController {
   private rows: DriverRouteAssignment[];
@@ -47,14 +59,21 @@ export class RouteMatrixController {
   private globalStartId = 'headquarters';
   private globalEndId = 'headquarters';
   private redistributeAcrossDrivers = false;
+  private optimizationPriority: OptimizationPriority = 'balanced';
+  private respectReceivingHours = true;
+  private isMatrixDirty = false;
   private drivers: ReadonlyArray<Driver> = [];
   private stores: ReadonlyArray<Store> = [];
+  private dailyOrders: DailyOrderItem[] = [];
   private settings: AppSettings = AppSettings.createDefault();
   private readonly optimizingRowIds = new Set<string>();
   private readonly updatingMetricRowIds = new Set<string>();
   private readonly rowMetrics = new Map<string, RowRouteMetrics>();
   private readonly rowTrials = new Map<string, RouteTrialEntry[]>();
   private readonly coordinateCache = new Map<string, Coordinate>();
+  private readonly trialEvaluator = new RouteTrialEvaluator();
+  private readonly pairwiseSolver = new PairwiseMatrixRouteSolver();
+  private readonly fleetClusterer = new PairwiseFleetClusterer();
 
   constructor(
     private readonly eventBus: EventBus<AppEvents>,
@@ -63,7 +82,8 @@ export class RouteMatrixController {
     private readonly optimizer: IRouteOptimizer,
     private readonly fleetOptimizer: IFleetOptimizer,
     private readonly routingProvider: IRoutingProvider,
-    private readonly geocoder: IGeocoder
+    private readonly geocoder: IGeocoder,
+    private readonly stateStore: IKeyValueStore
   ) {
     const savedRows = this.matrixRepository.getAll();
     this.rows =
@@ -81,16 +101,40 @@ export class RouteMatrixController {
     );
     this.loadSavedEndpoints();
     this.loadSavedRowMetrics();
+    this.loadSavedRowTrials();
+    this.loadSavedDailyOrders();
+    const savedOptimizeMode = this.stateStore.get<boolean | string>(
+      OPTIMIZE_MODE_STATE_KEY
+    );
     this.redistributeAcrossDrivers =
-      localStorage.getItem(OPTIMIZE_MODE_STORAGE_KEY) === 'true';
+      savedOptimizeMode === true || savedOptimizeMode === 'true';
+    const savedPriority = this.stateStore.get<OptimizationPriority>(
+      OPTIMIZATION_PRIORITY_STATE_KEY
+    );
+    if (
+      savedPriority === 'balanced' ||
+      savedPriority === 'shortest' ||
+      savedPriority === 'cheapest' ||
+      savedPriority === 'fewest-lights' ||
+      savedPriority === 'fastest'
+    ) {
+      this.optimizationPriority = savedPriority;
+    }
+    const savedRespectHours = this.stateStore.get<boolean | string>(
+      RESPECT_RECEIVING_HOURS_STATE_KEY
+    );
+    if (savedRespectHours === false || savedRespectHours === 'false') {
+      this.respectReceivingHours = false;
+    }
     this.registerEventListeners();
   }
 
   private loadSavedRowMetrics(): void {
     try {
-      const raw = localStorage.getItem(ROW_METRICS_STORAGE_KEY);
-      if (!raw) return;
-      const parsed = JSON.parse(raw) as Record<string, RowRouteMetrics>;
+      const parsed = this.stateStore.get<Record<string, RowRouteMetrics>>(
+        ROW_METRICS_STATE_KEY
+      );
+      if (!parsed) return;
       const validIds = new Set(this.rows.map((r) => r.id));
       for (const [rowId, metric] of Object.entries(parsed)) {
         if (validIds.has(rowId) && metric && typeof metric.totalDistanceKm === 'number') {
@@ -105,33 +149,149 @@ export class RouteMatrixController {
   private saveRowMetrics(): void {
     try {
       const payload = Object.fromEntries(this.rowMetrics.entries());
-      localStorage.setItem(ROW_METRICS_STORAGE_KEY, JSON.stringify(payload));
+      this.stateStore.set(ROW_METRICS_STATE_KEY, payload);
     } catch {
-      // Ignore storage quota errors
+      // Ignore storage errors
     }
   }
 
-  private async ensureMissingRowMetricsComputed(): Promise<void> {
+  private loadSavedRowTrials(): void {
+    try {
+      const parsed = this.stateStore.get<Record<string, RouteTrialEntry[]>>(
+        ROW_TRIALS_STATE_KEY
+      );
+      if (!parsed) return;
+      const validIds = new Set(this.rows.map((r) => r.id));
+      for (const [rowId, trials] of Object.entries(parsed)) {
+        if (validIds.has(rowId) && Array.isArray(trials) && trials.length > 0) {
+          this.rowTrials.set(rowId, trials);
+        }
+      }
+    } catch {
+      // Ignore corrupt cache
+    }
+  }
+
+  private saveRowTrials(): void {
+    try {
+      const payload = Object.fromEntries(this.rowTrials.entries());
+      this.stateStore.set(ROW_TRIALS_STATE_KEY, payload);
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  private loadSavedDailyOrders(): void {
+    try {
+      const saved = this.stateStore.get<DailyOrderItem[]>(DAILY_ORDERS_STATE_KEY);
+      if (Array.isArray(saved)) {
+        this.dailyOrders = saved.filter(
+          (item) => item && typeof item.storeId === 'string' && item.weightKg > 0
+        );
+      }
+    } catch {
+      this.dailyOrders = [];
+    }
+  }
+
+  private saveDailyOrders(): void {
+    try {
+      this.stateStore.set(DAILY_ORDERS_STATE_KEY, this.dailyOrders);
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  private emitDailyOrdersState(): void {
+    this.saveDailyOrders();
+    this.eventBus.emit('matrix:daily-orders-changed', {
+      orders: this.dailyOrders,
+    });
+  }
+
+  private detectChangedStoreLocations(
+    previousStores: ReadonlyArray<Store>,
+    nextStores: ReadonlyArray<Store>
+  ): Set<string> {
+    const changed = new Set<string>();
+    if (previousStores.length === 0) return changed;
+
+    const prevMap = new Map(previousStores.map((store) => [store.id, store]));
+    for (const next of nextStores) {
+      const prev = prevMap.get(next.id);
+      if (!prev) continue;
+
+      const prevLat = prev.coordinate?.lat ?? null;
+      const prevLng = prev.coordinate?.lng ?? null;
+      const nextLat = next.coordinate?.lat ?? null;
+      const nextLng = next.coordinate?.lng ?? null;
+
+      if (
+        prev.address !== next.address ||
+        prevLat !== nextLat ||
+        prevLng !== nextLng
+      ) {
+        changed.add(next.id);
+      }
+    }
+
+    return changed;
+  }
+
+  private invalidateCachedRoutesForStores(
+    changedStoreIds: ReadonlySet<string>
+  ): Set<string> {
+    const affectedRowIds = new Set<string>();
+    if (changedStoreIds.size === 0) return affectedRowIds;
+
+    for (const storeId of changedStoreIds) {
+      this.coordinateCache.delete(storeId);
+    }
+
+    const endpointChanged =
+      changedStoreIds.has(this.globalStartId) ||
+      changedStoreIds.has(this.globalEndId);
+
+    for (const row of this.rows) {
+      const filledIds = row.getFilledStoreIds();
+      if (filledIds.length === 0) continue;
+
+      const rowTouchesStore =
+        endpointChanged || filledIds.some((id) => changedStoreIds.has(id));
+      if (rowTouchesStore) {
+        this.rowMetrics.delete(row.id);
+        this.rowTrials.delete(row.id);
+        affectedRowIds.add(row.id);
+      }
+    }
+
+    return affectedRowIds;
+  }
+
+  private async refreshAffectedAndMissingRowMetrics(
+    affectedRowIds: ReadonlySet<string>
+  ): Promise<void> {
     if (this.stores.length === 0) return;
 
-    const missingRows = this.rows.filter(
+    const targetRows = this.rows.filter(
       (row) =>
         row.getFilledStoreIds().length > 0 &&
-        !this.rowMetrics.has(row.id) &&
-        !this.updatingMetricRowIds.has(row.id)
+        !this.updatingMetricRowIds.has(row.id) &&
+        (affectedRowIds.has(row.id) || !this.rowMetrics.has(row.id))
     );
-    if (missingRows.length === 0) return;
+    if (targetRows.length === 0) return;
 
     await Promise.all(
-      missingRows.map((row) => this.refreshRowMetricsSilently(row.id))
+      targetRows.map((row) => this.refreshRowMetricsSilently(row.id))
     );
   }
 
   private loadSavedEndpoints(): void {
     try {
-      const raw = localStorage.getItem(ENDPOINTS_STORAGE_KEY);
-      if (!raw) return;
-      const parsed = JSON.parse(raw) as { startId?: string; endId?: string };
+      const parsed = this.stateStore.get<{ startId?: string; endId?: string }>(
+        ENDPOINTS_STATE_KEY
+      );
+      if (!parsed) return;
       if (parsed.startId) this.globalStartId = parsed.startId;
       if (parsed.endId) this.globalEndId = parsed.endId;
     } catch {
@@ -141,6 +301,7 @@ export class RouteMatrixController {
 
   public initialize(): void {
     this.emitMatrixState();
+    this.emitDailyOrdersState();
     this.emitItinerariesState();
     this.emitMapVisibility();
   }
@@ -153,9 +314,23 @@ export class RouteMatrixController {
     });
 
     this.eventBus.on('stores:changed', ({ stores }) => {
+      const changedStoreIds = this.detectChangedStoreLocations(
+        this.stores,
+        stores
+      );
       this.stores = stores;
+
+      const affectedRowIds = this.invalidateCachedRoutesForStores(changedStoreIds);
       this.emitMatrixState();
-      void this.ensureMissingRowMetricsComputed();
+      void this.refreshAffectedAndMissingRowMetrics(affectedRowIds);
+
+      if (
+        this.isMapOpen &&
+        this.activeRowId &&
+        affectedRowIds.has(this.activeRowId)
+      ) {
+        void this.syncRowToMap(this.activeRowId);
+      }
     });
 
     this.eventBus.on('settings:changed', ({ settings }) => {
@@ -260,6 +435,24 @@ export class RouteMatrixController {
       this.syncRowAfterEdit(rowId);
     });
 
+    this.eventBus.on(
+      'matrix:store-insert-requested',
+      ({ rowId, storeId, index, weightKg }) => {
+        this.rows = this.rows.map((row) => {
+          if (row.id !== rowId) return row;
+          const nextEntries = [...row.getFilledEntries()];
+          const safeIndex = Math.max(0, Math.min(index, nextEntries.length));
+          nextEntries.splice(safeIndex, 0, { storeId, weightKg });
+          this.columnCount = Math.max(this.columnCount, nextEntries.length);
+          return row.withEntries(nextEntries, this.columnCount);
+        });
+        this.rowTrials.delete(rowId);
+        this.isMatrixDirty = true;
+        this.matrixRepository.saveAll(this.rows);
+        this.syncRowAfterEdit(rowId);
+      }
+    );
+
     this.eventBus.on('matrix:store-remove-requested', ({ rowId, storeIndex }) => {
       this.rows = this.rows.map((row) => {
         if (row.id !== rowId) return row;
@@ -292,6 +485,28 @@ export class RouteMatrixController {
       this.persistAndEmit();
     });
 
+    this.eventBus.on('matrix:simulate-daily-orders-requested', () => {
+      this.dailyOrders = simulateDailyOrders(this.stores, 10, 700);
+      this.emitDailyOrdersState();
+    });
+
+    this.eventBus.on('matrix:view-day-stores-map-requested', () => {
+      void this.showAllDayStoresOnMap();
+    });
+
+    this.eventBus.on(
+      'matrix:daily-orders-organize-requested',
+      ({ date, vehicleCount }) => {
+        if (!Number.isSafeInteger(vehicleCount) || vehicleCount < 1) {
+          this.eventBus.emit('app:error', {
+            message: 'Informe um número inteiro de carros, no mínimo 1.',
+          });
+          return;
+        }
+        void this.organizeDailyOrdersWithAiAsync(date, vehicleCount);
+      }
+    );
+
     this.eventBus.on(
       'matrix:store-move-requested',
       ({ fromRowId, fromIndex, toRowId, toIndex }) => {
@@ -319,21 +534,52 @@ export class RouteMatrixController {
       'matrix:optimize-mode-changed',
       ({ redistributeAcrossDrivers }) => {
         this.redistributeAcrossDrivers = redistributeAcrossDrivers;
-        localStorage.setItem(
-          OPTIMIZE_MODE_STORAGE_KEY,
-          String(redistributeAcrossDrivers)
+        this.stateStore.set(OPTIMIZE_MODE_STATE_KEY, redistributeAcrossDrivers);
+        this.emitMatrixState();
+      }
+    );
+
+    this.eventBus.on(
+      'matrix:respect-receiving-hours-changed',
+      ({ respectReceivingHours }) => {
+        this.respectReceivingHours = respectReceivingHours;
+        this.stateStore.set(
+          RESPECT_RECEIVING_HOURS_STATE_KEY,
+          respectReceivingHours
         );
         this.emitMatrixState();
       }
     );
 
+    this.eventBus.on('matrix:optimization-priority-changed', ({ priority }) => {
+      this.optimizationPriority = priority;
+      this.stateStore.set(OPTIMIZATION_PRIORITY_STATE_KEY, priority);
+      // Re-rank existing evaluated alternatives immediately using the new criterion
+      this.rowTrials.forEach((trials, rowId) => {
+        if (trials.length > 0) {
+          const chosenKey = trials
+            .find((t) => t.isChosen)
+            ?.storeIds.join('|');
+          const reevaluated = this.trialEvaluator.evaluate(
+            trials,
+            this.optimizationPriority
+          );
+          this.rowTrials.set(
+            rowId,
+            reevaluated.map((t) => ({
+              ...t,
+              isChosen: t.storeIds.join('|') === chosenKey,
+            }))
+          );
+        }
+      });
+      this.emitMatrixState();
+    });
+
     this.eventBus.on('matrix:endpoints-changed', ({ startId, endId }) => {
       this.globalStartId = startId;
       this.globalEndId = endId;
-      localStorage.setItem(
-        ENDPOINTS_STORAGE_KEY,
-        JSON.stringify({ startId, endId })
-      );
+      this.stateStore.set(ENDPOINTS_STATE_KEY, { startId, endId });
       this.rowMetrics.clear();
       this.emitMatrixState();
       if (this.isMapOpen && this.activeRowId) {
@@ -350,7 +596,43 @@ export class RouteMatrixController {
       void this.optimizeRowAsync(this.activeRowId);
     });
 
+    this.eventBus.on('matrix:date-change-requested', ({ targetDate, currentDate }) => {
+      if (!targetDate || targetDate === currentDate) return;
+
+      const hasContent = this.rows.some(
+        (row) => row.driverId || row.getFilledStoreIds().length > 0
+      );
+      if (currentDate && this.isMatrixDirty && hasContent) {
+        this.eventBus.emit('itinerary:unsaved-changes-confirmation-needed', {
+          currentDate,
+          targetDate,
+        });
+        return;
+      }
+
+      this.switchToDate(targetDate);
+    });
+
+    this.eventBus.on(
+      'matrix:date-switch-confirmed',
+      ({ targetDate, currentDate, action }) => {
+        if (action === 'save') {
+          void this.saveDailyItinerary(currentDate, true).then(() => {
+            this.switchToDate(targetDate);
+          });
+          return;
+        }
+        this.switchToDate(targetDate);
+      }
+    );
+
     this.eventBus.on('itinerary:save-requested', ({ date, overwrite }) => {
+      if (!date) {
+        this.eventBus.emit('app:error', {
+          message: 'Selecione uma data antes de salvar o itinerário.',
+        });
+        return;
+      }
       void this.saveDailyItinerary(date, overwrite ?? false);
     });
 
@@ -374,6 +656,53 @@ export class RouteMatrixController {
     void this.syncRowToMap(rowId);
   }
 
+  private async showAllDayStoresOnMap(): Promise<void> {
+    const storeIds = new Set<string>();
+    this.dailyOrders.forEach((order) => storeIds.add(order.storeId));
+    this.rows.forEach((row) => {
+      row.getFilledStoreIds().forEach((id) => storeIds.add(id));
+    });
+
+    const dayStores = Array.from(storeIds)
+      .map((id) => this.stores.find((store) => store.id === id))
+      .filter((store): store is Store => Boolean(store));
+
+    if (dayStores.length === 0) {
+      this.eventBus.emit('app:error', {
+        message: 'Nenhuma loja adicionada ou simulada para o dia.',
+      });
+      return;
+    }
+
+    this.activeRowId = null;
+    this.isMapOpen = true;
+    this.emitMatrixState();
+    this.eventBus.emit('map:store-details-changed', { details: null });
+    this.eventBus.emit('route:cleared', undefined);
+    this.eventBus.emit('map:visibility-changed', {
+      isOpen: true,
+      title: `Lojas do Dia (${dayStores.length})`,
+      subtitle: 'Todos os pontos do dia sem rota traçada',
+      showOptimizeAction: false,
+    });
+
+    const resolved = await this.resolveWaypointsForStores(dayStores);
+    const waypoints = resolved.map(
+      ({ store, waypoint }, idx) =>
+        new Waypoint(
+          store.id,
+          store.name,
+          waypoint.coordinate,
+          store.getReceivingStartMinutes(),
+          'stop',
+          String(idx + 1),
+          store.address
+        )
+    );
+
+    this.eventBus.emit('waypoints:changed', { waypoints });
+  }
+
   private async inspectStoreInMap(
     rowId: string,
     storeIndex: number
@@ -392,8 +721,9 @@ export class RouteMatrixController {
     const driverName = driver?.name ?? 'Sem motorista';
     const order = storeIndex + 1;
     const metrics = this.rowMetrics.get(rowId);
-    const eta =
-      metrics?.stopSchedule.find((s) => s.order === order)?.eta ?? null;
+    const scheduleItem = metrics?.stopSchedule.find((s) => s.order === order);
+    const eta = scheduleItem?.eta ?? null;
+    const waitMinutes = scheduleItem?.waitMinutes ?? 0;
 
     this.activeRowId = rowId;
     this.isMapOpen = true;
@@ -439,6 +769,7 @@ export class RouteMatrixController {
         order,
         driverName,
         eta,
+        waitMinutes,
         lat: coord?.lat ?? 0,
         lng: coord?.lng ?? 0,
       },
@@ -548,13 +879,24 @@ export class RouteMatrixController {
     );
     this.columnCount = maxStores;
     this.rowMetrics.clear();
+    this.rowTrials.clear();
 
     this.rows = itinerary.routes.map((route) => {
+      const entries = route.storeIds.map((storeId, idx) => ({
+        storeId,
+        weightKg: route.storeWeights?.[idx] ?? null,
+      }));
       const assignment = DriverRouteAssignment.createEmpty(
         this.columnCount,
         route.driverId
-      ).withOrderedStores(route.storeIds, this.columnCount);
+      ).withEntries(entries, this.columnCount);
 
+      if (route.trials && route.trials.length > 0) {
+        this.rowTrials.set(assignment.id, route.trials);
+      }
+
+      const driver = this.getDriverForRow(assignment);
+      const startMin = this.getPlannedDepartureMinutes(driver);
       if (route.totalDistanceKm > 0) {
         this.rowMetrics.set(assignment.id, {
           totalDistanceKm: route.totalDistanceKm,
@@ -562,9 +904,9 @@ export class RouteMatrixController {
           estimatedDieselCost: route.estimatedDieselCost,
           estimatedTrafficLights: Math.round(route.totalDistanceKm * 1.1),
           stopCount: route.storeIds.length,
-          departureTime: this.formatMinutesAsClock(this.getCurrentMinutes()),
+          departureTime: this.formatMinutesAsClock(startMin),
           estimatedFinishTime: this.formatMinutesAsClock(
-            this.getCurrentMinutes() + route.estimatedDurationMinutes
+            startMin + route.estimatedDurationMinutes
           ),
           stopSchedule: [],
         });
@@ -575,12 +917,41 @@ export class RouteMatrixController {
     this.activeRowId = null;
     this.isMapOpen = false;
     this.persistAndEmit();
+    this.isMatrixDirty = false;
     this.emitMapVisibility();
     this.eventBus.emit('itinerary:loaded', {
       itineraryId: itinerary.id,
       date: itinerary.date,
     });
+    this.eventBus.emit('matrix:date-changed', {
+      date: itinerary.date,
+      loadedFromItinerary: true,
+    });
     this.eventBus.emit('nav:tab-changed', { tab: 'routes' });
+  }
+
+  private switchToDate(targetDate: string): void {
+    const existing = this.itineraries.find((item) => item.date === targetDate);
+    if (existing) {
+      this.loadItineraryIntoMatrix(existing.id);
+      return;
+    }
+
+    this.columnCount = INITIAL_COLUMNS;
+    this.rowMetrics.clear();
+    this.rowTrials.clear();
+    this.rows = Array.from({ length: INITIAL_ROWS }, () =>
+      DriverRouteAssignment.createEmpty(INITIAL_COLUMNS)
+    );
+    this.activeRowId = null;
+    this.isMapOpen = false;
+    this.persistAndEmit();
+    this.isMatrixDirty = false;
+    this.emitMapVisibility();
+    this.eventBus.emit('matrix:date-changed', {
+      date: targetDate,
+      loadedFromItinerary: false,
+    });
   }
 
   private async optimizeEachDriverIndependently(): Promise<void> {
@@ -676,6 +1047,15 @@ export class RouteMatrixController {
         });
       }
 
+      const habitualMap = this.computeHabitualDriversByStore();
+      for (const item of fleetItems) {
+        const habitual = habitualMap.get(item.storeId);
+        if (habitual) {
+          item.habitualDriverId = habitual.driverId;
+          item.habitualDriverName = habitual.driverName;
+        }
+      }
+
       const fleetDrivers: FleetDriverInput[] = [];
       for (const row of candidateRows) {
         const driver = this.getDriverForRow(row);
@@ -686,8 +1066,12 @@ export class RouteMatrixController {
 
         fleetDrivers.push({
           rowId: row.id,
+          driverId: driver?.id ?? null,
+          driverName: driver?.name ?? null,
           truckWeightTons:
-            driver?.truckProfile.weightTons ?? TruckProfile.createDefault().weightTons,
+            driver?.truckProfile.weightTons ??
+            TruckProfile.createDefault(this.settings.defaultVehicleCapacityKg)
+              .weightTons,
           origin: originWp
             ? {
                 label: originWp.label,
@@ -699,18 +1083,18 @@ export class RouteMatrixController {
         });
       }
 
-      const result = await this.fleetOptimizer.optimizeFleet(
+      const bestAssignments = await this.computeBestPairwiseFleetAssignments(
         fleetDrivers,
         fleetItems
       );
 
       const assignmentMap = new Map(
-        result.assignments.map((a) => [a.rowId, a.itemIds])
+        bestAssignments.map((a) => [a.rowId, a.itemIds])
       );
 
       const maxAssigned = Math.max(
         this.columnCount,
-        ...result.assignments.map((a) => a.itemIds.length + 1)
+        ...bestAssignments.map((a) => a.itemIds.length + 1)
       );
       this.columnCount = maxAssigned;
 
@@ -785,120 +1169,17 @@ export class RouteMatrixController {
 
     const driver = this.getDriverForRow(row);
     const truckProfile = driver?.truckProfile ?? TruckProfile.createDefault();
-    const trials: RouteTrialEntry[] = [];
-    const seenKeys = new Set<string>();
-
-    const recordCandidate = async (
-      label: string,
-      entries: ReadonlyArray<{ store: Store; waypoint: Waypoint }>
-    ): Promise<void> => {
-      const key = entries.map((e) => e.store.id).join('|');
-      if (seenKeys.has(key)) return;
-      seenKeys.add(key);
-
-      const candidateWaypoints = [
-        ...(originWaypoint ? [originWaypoint] : []),
-        ...entries.map((e) => e.waypoint),
-        ...(returnWaypoint ? [returnWaypoint] : []),
-      ];
-
-      if (candidateWaypoints.length < 2) return;
-
-      const routing = await this.routingProvider.calculateRoute(
-        candidateWaypoints,
-        truckProfile
-      );
-      const startMin = this.getCurrentMinutes();
-      const unloadingMinutes =
-        entries.length * this.settings.unloadingMinutesPerStore;
-      const totalDurationWithUnloading =
-        routing.estimatedDurationMinutes + unloadingMinutes;
-
-      trials.push({
-        id: crypto.randomUUID(),
-        label,
-        storeIds: entries.map((e) => e.store.id),
-        storeNames: entries.map((e) => e.store.name),
-        totalDistanceKm: routing.totalDistanceKm,
-        estimatedDurationMinutes: totalDurationWithUnloading,
-        estimatedDieselCost: this.settings.estimateDieselCost(
-          routing.totalDistanceKm,
-          routing.estimatedTrafficLights,
-          routing.heavyManeuvers
-        ),
-        estimatedTrafficLights: routing.estimatedTrafficLights,
-        estimatedFinishTime: this.formatMinutesAsClock(
-          startMin + totalDurationWithUnloading
-        ),
-        isBest: false,
-        isChosen: false,
-      });
-    };
-
-      await recordCandidate('IA Frota', resolved);
-
-    if (resolved.length >= 2) {
-      const nearestEntries = this.buildNearestOrderEntries(
-        originWaypoint,
-        resolved
-      );
-      await recordCandidate('Proximidade', nearestEntries);
-
-      const twoOptEntries = this.buildTwoOptRoundTripEntries(
-        originWaypoint,
-        returnWaypoint,
-        nearestEntries
-      );
-      await recordCandidate('Circuito direto', twoOptEntries);
-
-      if (resolved.some((e) => e.store.getReceivingStartMinutes() !== null)) {
-        const byOpening = [...resolved].sort((a, b) => {
-          const timeA = a.store.getReceivingStartMinutes() ?? 9999;
-          const timeB = b.store.getReceivingStartMinutes() ?? 9999;
-          return timeA - timeB;
-        });
-        await recordCandidate('Horário abertura', byOpening);
-      }
-
-      await recordCandidate('Invertida', [...resolved].reverse());
-
-      // Also run dedicated single-driver AI route optimization (preserving duplicate stores via indexed IDs)
-      const indexedResolved = resolved.map((entry, idx) => ({
-        keyId: `${entry.store.id}::${idx}`,
-        entry,
-        waypoint: new Waypoint(
-          `${entry.store.id}::${idx}`,
-          entry.store.name,
-          entry.waypoint.coordinate,
-          entry.store.getReceivingStartMinutes(),
-          'stop',
-          undefined,
-          entry.store.address
-        ),
-      }));
-
-      const singleAiInput = originWaypoint
-        ? [originWaypoint, ...indexedResolved.map((item) => item.waypoint)]
-        : indexedResolved.map((item) => item.waypoint);
-
-      const singleAiResult = await this.optimizer.optimize(singleAiInput, {
-        truckWeightTons: driver?.truckProfile.weightTons,
-        hasFixedOrigin: Boolean(originWaypoint),
-      });
-
-      const orderedSingleWps = originWaypoint
-        ? singleAiResult.orderedWaypoints.slice(1)
-        : singleAiResult.orderedWaypoints;
-
-      const byKeyId = new Map(indexedResolved.map((item) => [item.keyId, item.entry]));
-      const aiSingleEntries = orderedSingleWps
-        .map((wp) => byKeyId.get(wp.id))
-        .filter((e): e is { store: Store; waypoint: Waypoint } => Boolean(e));
-
-      if (aiSingleEntries.length === resolved.length) {
-        await recordCandidate('IA Motorista', aiSingleEntries);
-      }
-    }
+    const trials = await this.evaluateRouteCandidates({
+      rowId,
+      initialLabel: 'IA Frota',
+      aiLabel: 'IA Motorista',
+      resolved,
+      originWaypoint,
+      returnWaypoint,
+      driver,
+      truckProfile,
+      streamProgress: false,
+    });
 
     if (trials.length === 0) {
       const metrics = await this.computeMetricsForRow(row, baselineMetric);
@@ -907,7 +1188,10 @@ export class RouteMatrixController {
       return;
     }
 
-    const markedTrials = this.markBestFleetTrial(trials);
+    const markedTrials = this.trialEvaluator.evaluate(
+      trials,
+      this.optimizationPriority
+    );
     const bestTrial = markedTrials.find((t) => t.isBest) ?? markedTrials[0];
     const finalizedTrials = markedTrials.map((t) => ({
       ...t,
@@ -928,6 +1212,325 @@ export class RouteMatrixController {
       const metrics = await this.computeMetricsForRow(updatedRow, baselineMetric);
       if (metrics) this.rowMetrics.set(rowId, metrics);
       else this.rowMetrics.delete(rowId);
+    }
+  }
+
+  private computeHabitualDriversByStore(): Map<
+    string,
+    { driverId: string; driverName: string }
+  > {
+    const countsByStore = new Map<string, Map<string, { count: number; name: string }>>();
+
+    const bump = (storeId: string, driverId: string, driverName: string): void => {
+      const storeMap = countsByStore.get(storeId) ?? new Map();
+      const prev = storeMap.get(driverId);
+      storeMap.set(driverId, { count: (prev?.count ?? 0) + 1, name: driverName });
+      countsByStore.set(storeId, storeMap);
+    };
+
+    for (const itinerary of this.itineraries) {
+      for (const route of itinerary.routes) {
+        if (!route.driverId || !route.driverName) continue;
+        for (const storeId of route.storeIds) {
+          bump(storeId, route.driverId, route.driverName);
+        }
+      }
+    }
+
+    for (const row of this.rows) {
+      if (!row.driverId) continue;
+      const driver = this.getDriverForRow(row);
+      if (!driver) continue;
+      for (const storeId of row.getFilledStoreIds()) {
+        bump(storeId, driver.id, driver.name);
+      }
+    }
+
+    const result = new Map<string, { driverId: string; driverName: string }>();
+    countsByStore.forEach((driverCounts, storeId) => {
+      let bestId = '';
+      let bestName = '';
+      let bestCount = 0;
+      driverCounts.forEach((entry, driverId) => {
+        if (entry.count > bestCount) {
+          bestCount = entry.count;
+          bestId = driverId;
+          bestName = entry.name;
+        }
+      });
+      if (bestId) {
+        result.set(storeId, { driverId: bestId, driverName: bestName });
+      }
+    });
+
+    return result;
+  }
+
+  private async organizeDailyOrdersWithAiAsync(
+    date: string,
+    vehicleCount: number
+  ): Promise<void> {
+    if (this.optimizingRowIds.size > 0) return;
+
+    const validOrders = this.dailyOrders
+      .map((order) => {
+        const store = this.stores.find((s) => s.id === order.storeId);
+        return store ? { store, weightKg: order.weightKg } : null;
+      })
+      .filter((entry): entry is { store: Store; weightKg: number } => Boolean(entry));
+
+    if (validOrders.length === 0) {
+      this.eventBus.emit('app:error', {
+        message: 'Simule ou adicione pedidos do dia antes de organizar com IA.',
+      });
+      return;
+    }
+
+    const habitualMap = this.computeHabitualDriversByStore();
+    const defaultCapKg = this.settings.defaultVehicleCapacityKg;
+
+    const workingRows: DriverRouteAssignment[] = this.rows
+      .filter((row) => row.driverId)
+      .slice(0, vehicleCount)
+      .map((row) =>
+        DriverRouteAssignment.createEmpty(this.columnCount, row.driverId)
+      );
+
+    const existingDriverIds = new Set(
+      workingRows.map((r) => r.driverId).filter((id): id is string => Boolean(id))
+    );
+    for (const order of validOrders) {
+      if (workingRows.length >= vehicleCount) break;
+      const habitual = habitualMap.get(order.store.id);
+      if (
+        habitual &&
+        !existingDriverIds.has(habitual.driverId) &&
+        this.drivers.some((d) => d.id === habitual.driverId)
+      ) {
+        workingRows.push(
+          DriverRouteAssignment.createEmpty(this.columnCount, habitual.driverId)
+        );
+        existingDriverIds.add(habitual.driverId);
+      }
+    }
+
+    while (workingRows.length < vehicleCount) {
+      workingRows.push(DriverRouteAssignment.createEmpty(this.columnCount, null));
+    }
+
+    const totalWeightKg = validOrders.reduce((sum, o) => sum + o.weightKg, 0);
+    const totalCapacityKg = workingRows.reduce((sum, r) => {
+      const driver = this.getDriverForRow(r);
+      return sum + (driver?.truckProfile.getCapacityKg() ?? defaultCapKg);
+    }, 0);
+    if (totalCapacityKg < totalWeightKg) {
+      this.eventBus.emit('app:error', {
+        message: `A capacidade dos ${vehicleCount} carros é insuficiente para atender aos pedidos.`,
+      });
+      return;
+    }
+
+    // Remember current state so a failure never wipes the matrix
+    const previousRows = this.rows;
+    const previousTrials = new Map(this.rowTrials);
+
+    // Mark existing rows as optimizing while computing (keep stores visible until ready)
+    workingRows.forEach((row) => {
+      this.optimizingRowIds.add(row.id);
+    });
+    this.rows.forEach((row) => {
+      this.optimizingRowIds.add(row.id);
+    });
+    this.emitMatrixState();
+
+    try {
+      const resolvedStores = await this.resolveWaypointsForStores(
+        validOrders.map((o) => o.store)
+      );
+      const coordByStoreId = new Map(
+        resolvedStores.map((r) => [r.store.id, r.waypoint.coordinate])
+      );
+
+      const fleetItems: FleetDeliveryItemInput[] = [];
+      const orderByItemId = new Map<string, { store: Store; weightKg: number }>();
+
+      validOrders.forEach((order, idx) => {
+        const coord = coordByStoreId.get(order.store.id) ?? order.store.coordinate;
+        if (!coord) return;
+        const itemId = `daily-${idx}`;
+        const habitual = habitualMap.get(order.store.id);
+        orderByItemId.set(itemId, order);
+        fleetItems.push({
+          itemId,
+          storeId: order.store.id,
+          name: order.store.name,
+          address: order.store.address,
+          lat: coord.lat,
+          lng: coord.lng,
+          receivingStartTime: order.store.receivingStartTime,
+          weightKg: order.weightKg,
+          habitualDriverId: habitual?.driverId ?? null,
+          habitualDriverName: habitual?.driverName ?? null,
+        });
+      });
+
+      if (fleetItems.length === 0) {
+        this.rows = previousRows;
+        this.rowTrials.clear();
+        previousTrials.forEach((v, k) => this.rowTrials.set(k, v));
+        this.eventBus.emit('app:error', {
+          message: 'Nenhuma loja dos pedidos do dia possui coordenadas válidas.',
+        });
+        return;
+      }
+
+      const fleetDrivers: FleetDriverInput[] = [];
+      for (const row of workingRows) {
+        const driver = this.getDriverForRow(row);
+        const originWp = await this.resolveOriginWaypointForRow(row);
+        fleetDrivers.push({
+          rowId: row.id,
+          driverId: driver?.id ?? null,
+          driverName: driver?.name ?? null,
+          truckWeightTons:
+            driver?.truckProfile.weightTons ??
+            TruckProfile.createDefault(defaultCapKg).weightTons,
+          origin: originWp
+            ? {
+                label: originWp.label,
+                lat: originWp.coordinate.lat,
+                lng: originWp.coordinate.lng,
+              }
+            : null,
+          currentItemIds: [],
+        });
+      }
+
+      const bestAssignments = await this.computeBestPairwiseFleetAssignments(
+        fleetDrivers,
+        fleetItems
+      );
+      const assignmentMap = new Map(
+        bestAssignments.map((a) => [a.rowId, a.itemIds])
+      );
+
+      let nextRows = workingRows.map((row) => {
+        const itemIds = assignmentMap.get(row.id) ?? [];
+        const entries = itemIds
+          .map((id) => orderByItemId.get(id))
+          .filter((o): o is { store: Store; weightKg: number } => Boolean(o))
+          .map((o) => ({ storeId: o.store.id, weightKg: o.weightKg }));
+        return row.withEntries(entries, Math.max(this.columnCount, entries.length));
+      });
+
+      // Keep rows that have a driver OR received orders (drop unused empty placeholder rows)
+      nextRows = nextRows.filter(
+        (row) => row.driverId || row.getFilledStoreIds().length > 0
+      );
+
+      this.columnCount = Math.max(
+        this.columnCount,
+        ...nextRows.map((r) => r.getFilledStoreIds().length)
+      );
+      this.rows = nextRows;
+      this.rowMetrics.clear();
+      this.matrixRepository.saveAll(this.rows);
+      this.emitMatrixState();
+
+      await Promise.all(
+        nextRows
+          .filter((r) => r.getFilledStoreIds().length > 0)
+          .map(async (row) => {
+            try {
+              await this.selectBestOrderForRowAfterFleet(row.id, undefined);
+            } finally {
+              this.optimizingRowIds.delete(row.id);
+              this.emitMatrixState();
+            }
+          })
+      );
+
+      await this.saveDailyItinerary(date, true);
+    } catch {
+      this.rows = previousRows;
+      this.rowTrials.clear();
+      previousTrials.forEach((v, k) => this.rowTrials.set(k, v));
+      this.eventBus.emit('app:error', {
+        message: 'Erro ao organizar os pedidos do dia com IA.',
+      });
+    } finally {
+      this.optimizingRowIds.clear();
+      this.emitMatrixState();
+    }
+  }
+
+  private async computeBestPairwiseFleetAssignments(
+    fleetDrivers: ReadonlyArray<FleetDriverInput>,
+    fleetItems: ReadonlyArray<FleetDeliveryItemInput>
+  ): Promise<FleetRowAssignment[]> {
+    const firstOrigin = fleetDrivers.find((d) => d.origin)?.origin;
+    const depotCoord = firstOrigin
+      ? new Coordinate(firstOrigin.lat, firstOrigin.lng)
+      : new Coordinate(
+          fleetItems.reduce((s, i) => s + i.lat, 0) / fleetItems.length,
+          fleetItems.reduce((s, i) => s + i.lng, 0) / fleetItems.length
+        );
+
+    const matrixWaypoints: Waypoint[] = [
+      new Waypoint('depot', firstOrigin?.label ?? 'Matriz', depotCoord),
+      ...fleetItems.map(
+        (item) =>
+          new Waypoint(
+            item.itemId,
+            item.name,
+            new Coordinate(item.lat, item.lng)
+          )
+      ),
+    ];
+
+    const defaultTruck = TruckProfile.createDefault(
+      this.settings.defaultVehicleCapacityKg
+    );
+    const matrixWithDepot = await this.routingProvider.calculatePairwiseMatrix(
+      matrixWaypoints,
+      defaultTruck
+    );
+
+    const clusteringInput = {
+      drivers: fleetDrivers,
+      items: fleetItems,
+      matrixWithDepot,
+      priority: this.optimizationPriority,
+      dieselPricePerLiter: this.settings.dieselPricePerLiter,
+      truckKmPerLiter: this.settings.truckKmPerLiter,
+    };
+
+    const clarkeWrightAssignments =
+      this.fleetClusterer.buildOptimalAssignments(clusteringInput);
+
+    try {
+      const aiResult = await this.fleetOptimizer.optimizeFleet(
+        fleetDrivers,
+        fleetItems
+      );
+      const refinedAiAssignments =
+        this.fleetClusterer.refineExistingAssignments(
+          aiResult.assignments,
+          clusteringInput
+        );
+
+      const cwCost = this.fleetClusterer.evaluateTotalFleetCost(
+        clarkeWrightAssignments,
+        clusteringInput
+      );
+      const aiCost = this.fleetClusterer.evaluateTotalFleetCost(
+        refinedAiAssignments,
+        clusteringInput
+      );
+
+      return aiCost < cwCost ? refinedAiAssignments : clarkeWrightAssignments;
+    } catch {
+      return clarkeWrightAssignments;
     }
   }
 
@@ -960,11 +1563,20 @@ export class RouteMatrixController {
 
     for (const row of filledRows) {
       const driver = this.getDriverForRow(row);
-      const stores = this.getStoresForRow(row);
+      const validEntries = row
+        .getFilledEntries()
+        .map((entry) => {
+          const store = this.stores.find((s) => s.id === entry.storeId);
+          return store ? { store, weightKg: entry.weightKg } : null;
+        })
+        .filter(
+          (item): item is { store: Store; weightKg: number | null } =>
+            Boolean(item)
+        );
       const origin = this.getEffectiveOriginForRow(row);
 
       let metrics = this.rowMetrics.get(row.id);
-      if (!metrics && stores.length > 0) {
+      if (!metrics && validEntries.length > 0) {
         metrics = await this.computeMetricsForRow(row);
         if (metrics) this.rowMetrics.set(row.id, metrics);
       }
@@ -973,8 +1585,10 @@ export class RouteMatrixController {
         driverId: driver?.id ?? null,
         driverName: driver?.name ?? '',
         originLabel: origin?.label ?? null,
-        storeIds: stores.map((s) => s.id),
-        storeNames: stores.map((s) => s.name),
+        storeIds: validEntries.map((item) => item.store.id),
+        storeNames: validEntries.map((item) => item.store.name),
+        storeWeights: validEntries.map((item) => item.weightKg),
+        trials: this.rowTrials.get(row.id) ?? [],
         totalDistanceKm: metrics?.totalDistanceKm ?? 0,
         estimatedDurationMinutes: metrics?.estimatedDurationMinutes ?? 0,
         estimatedDieselCost: metrics?.estimatedDieselCost ?? 0,
@@ -985,6 +1599,7 @@ export class RouteMatrixController {
     const remaining = this.itineraries.filter((item) => item.date !== date);
     this.itineraries = [itinerary, ...remaining];
     this.itineraryRepository.saveAll(this.itineraries);
+    this.isMatrixDirty = false;
     this.emitMatrixState();
     this.emitItinerariesState();
     this.eventBus.emit('itinerary:saved', {
@@ -1012,7 +1627,14 @@ export class RouteMatrixController {
 
     const driver = this.getDriverForRow(row);
     const truckProfile = driver?.truckProfile ?? TruckProfile.createDefault();
-    const routing = await this.routingProvider.calculateRoute(waypoints, truckProfile);
+    const routing = await this.routingProvider.calculateRoute(
+      waypoints,
+      truckProfile,
+      {
+        departureMinutes: this.getPlannedDepartureMinutes(driver),
+        unloadingMinutesPerStore: this.settings.unloadingMinutesPerStore,
+      }
+    );
 
     return this.buildRowMetrics(
       waypoints,
@@ -1021,7 +1643,9 @@ export class RouteMatrixController {
       routing.estimatedTrafficLights,
       routing.heavyManeuvers,
       indexedStores.length,
-      baseline
+      baseline,
+      true,
+      driver
     );
   }
 
@@ -1057,14 +1681,11 @@ export class RouteMatrixController {
     const stores = this.getStoresForRow(row);
     const originWaypoint = await this.resolveOriginWaypointForRow(row);
     const returnWaypoint = await this.resolveReturnWaypoint();
-    const totalStops = (originWaypoint ? 1 : 0) + stores.length;
 
-    if (totalStops < 3) {
-      if (this.activeRowId === rowId) {
-        this.eventBus.emit('app:error', {
-          message: 'Adicione pelo menos 2 lojas para a IA otimizar.',
-        });
-      }
+    if (stores.length < 2) {
+      this.eventBus.emit('app:error', {
+        message: 'Adicione pelo menos 2 lojas para a IA otimizar.',
+      });
       return;
     }
 
@@ -1085,96 +1706,24 @@ export class RouteMatrixController {
       const resolved = await this.resolveWaypointsForStores(stores);
       const driver = this.getDriverForRow(row);
       const truckProfile = driver?.truckProfile ?? TruckProfile.createDefault();
-      const trials: RouteTrialEntry[] = [];
-      const seenKeys = new Set<string>();
-
-      const recordTrial = async (
-        label: string,
-        candidateEntries: ReadonlyArray<{ store: Store; waypoint: Waypoint }>
-      ): Promise<void> => {
-        const key = candidateEntries.map((e) => e.store.id).join('|');
-        if (seenKeys.has(key) || candidateEntries.length === 0) return;
-        seenKeys.add(key);
-
-        const waypoints = [
-          ...(originWaypoint ? [originWaypoint] : []),
-          ...candidateEntries.map((e) => e.waypoint),
-          ...(returnWaypoint ? [returnWaypoint] : []),
-        ];
-
-        const routing = await this.routingProvider.calculateRoute(
-          waypoints,
-          truckProfile
-        );
-        const startMin = this.getCurrentMinutes();
-        const totalDurationWithUnloading =
-          routing.estimatedDurationMinutes +
-          candidateEntries.length * this.settings.unloadingMinutesPerStore;
-
-        trials.push({
-          id: crypto.randomUUID(),
-          label,
-          storeIds: candidateEntries.map((e) => e.store.id),
-          storeNames: candidateEntries.map((e) => e.store.name),
-          totalDistanceKm: routing.totalDistanceKm,
-          estimatedDurationMinutes: totalDurationWithUnloading,
-          estimatedDieselCost: this.settings.estimateDieselCost(
-            routing.totalDistanceKm,
-            routing.estimatedTrafficLights,
-            routing.heavyManeuvers
-          ),
-          estimatedTrafficLights: routing.estimatedTrafficLights,
-          estimatedFinishTime: this.formatMinutesAsClock(
-            startMin + totalDurationWithUnloading
-          ),
-          isBest: false,
-          isChosen: false,
-        });
-
-        this.rowTrials.set(rowId, this.markBestTrial(trials));
-      };
-
-      // 1. Original sequence
-      await recordTrial('Original', resolved);
-
-      // 2. Nearest-neighbor geographic alternative
-      const nearestEntries = this.buildNearestOrderEntries(originWaypoint, resolved);
-      await recordTrial('Proximidade', nearestEntries);
-
-      // 3. Earliest opening time alternative (when stores have receiving times)
-      if (resolved.some((e) => e.store.getReceivingStartMinutes() !== null)) {
-        const byOpening = [...resolved].sort((a, b) => {
-          const timeA = a.store.getReceivingStartMinutes() ?? 9999;
-          const timeB = b.store.getReceivingStartMinutes() ?? 9999;
-          return timeA - timeB;
-        });
-        await recordTrial('Horário abertura', byOpening);
-      }
-
-      // 4. Reverse alternative
-      await recordTrial('Invertida', [...resolved].reverse());
-
-      // 5. Gemini AI recommendation
-      const inputWaypoints = originWaypoint
-        ? [originWaypoint, ...resolved.map((entry) => entry.waypoint)]
-        : resolved.map((entry) => entry.waypoint);
-
-      const result = await this.optimizer.optimize(inputWaypoints, {
-        truckWeightTons: driver?.truckProfile.weightTons,
-        hasFixedOrigin: Boolean(originWaypoint),
+      const trials = await this.evaluateRouteCandidates({
+        rowId,
+        initialLabel: 'Original',
+        aiLabel: 'IA Gemini',
+        resolved,
+        originWaypoint,
+        returnWaypoint,
+        driver,
+        truckProfile,
+        streamProgress: true,
       });
 
-      const optimizedStoreWaypoints = originWaypoint
-        ? result.orderedWaypoints.slice(1)
-        : result.orderedWaypoints;
+      if (trials.length === 0) return;
 
-      const aiEntries = optimizedStoreWaypoints
-        .map((wp) => resolved.find((entry) => entry.waypoint.id === wp.id))
-        .filter((entry): entry is { store: Store; waypoint: Waypoint } => Boolean(entry));
-
-      await recordTrial('IA Gemini', aiEntries);
-
-      const markedTrials = this.markBestTrial(trials);
+      const markedTrials = this.trialEvaluator.evaluate(
+        trials,
+        this.optimizationPriority
+      );
       const bestTrial = markedTrials.find((t) => t.isBest) ?? markedTrials[0];
 
       const finalizedTrials = markedTrials.map((t) => ({
@@ -1197,183 +1746,211 @@ export class RouteMatrixController {
         if (metrics) this.rowMetrics.set(rowId, metrics);
       }
 
+      const distanceSavedKm = Math.max(
+        0,
+        (baseline?.totalDistanceKm ?? bestTrial.totalDistanceKm) -
+          bestTrial.totalDistanceKm
+      );
+
       if (this.activeRowId === rowId && this.isMapOpen) {
-        await this.syncRowToMap(rowId, result.distanceSavedKm);
+        await this.syncRowToMap(rowId, distanceSavedKm);
       }
     } catch {
-      if (this.activeRowId === rowId) {
-        this.eventBus.emit('app:error', {
-          message: 'Erro ao otimizar rota com IA. Tente novamente.',
-        });
-      }
+      this.eventBus.emit('app:error', {
+        message: 'Erro ao otimizar rota com IA. Tente novamente.',
+      });
     } finally {
       this.optimizingRowIds.delete(rowId);
       this.emitMatrixState();
     }
   }
 
-  private markBestFleetTrial(
-    trials: ReadonlyArray<RouteTrialEntry>
-  ): RouteTrialEntry[] {
-    if (trials.length === 0) return [];
+  private async evaluateRouteCandidates(params: {
+    rowId: string;
+    initialLabel: string;
+    aiLabel: string;
+    resolved: ReadonlyArray<{ store: Store; waypoint: Waypoint }>;
+    originWaypoint: Waypoint | null;
+    returnWaypoint: Waypoint | null;
+    driver: Driver | null | undefined;
+    truckProfile: TruckProfile;
+    streamProgress: boolean;
+  }): Promise<RouteTrialEntry[]> {
+    const {
+      rowId,
+      initialLabel,
+      aiLabel,
+      resolved,
+      originWaypoint,
+      returnWaypoint,
+      driver,
+      truckProfile,
+      streamProgress,
+    } = params;
 
-    // Diesel cost already prices in distance + traffic lights + heavy maneuvers;
-    // add a balanced time weight (R$ 0.12/min = R$ 7.20/h) so shorter/cheaper routes win clearly,
-    // while genuine time/traffic-light savings break close distance ties.
-    const fleetScoreOf = (t: RouteTrialEntry): number =>
-      t.estimatedDieselCost + t.estimatedDurationMinutes * 0.12;
+    const trials: RouteTrialEntry[] = [];
+    const seenKeys = new Set<string>();
 
-    const best = trials.reduce((min, cur) =>
-      fleetScoreOf(cur) < fleetScoreOf(min) ? cur : min
-    );
+    const recordCandidate = async (
+      label: string,
+      entries: ReadonlyArray<{ store: Store; waypoint: Waypoint }>
+    ): Promise<void> => {
+      if (entries.length === 0) return;
+      const key = entries.map((e) => e.store.id).join('|');
+      if (seenKeys.has(key)) return;
+      seenKeys.add(key);
 
-    const others = trials.filter((t) => t.id !== best.id);
-    const reason = this.buildBestFleetReason(best, others);
+      const candidateWaypoints = [
+        ...(originWaypoint ? [originWaypoint] : []),
+        ...entries.map((e) => e.waypoint),
+        ...(returnWaypoint ? [returnWaypoint] : []),
+      ];
 
-    return trials.map((t) => ({
-      ...t,
-      isBest: t.id === best.id,
-      bestReason: t.id === best.id ? reason : undefined,
-    }));
-  }
+      if (candidateWaypoints.length < 2) return;
 
-  private buildBestFleetReason(
-    best: RouteTrialEntry,
-    others: ReadonlyArray<RouteTrialEntry>
-  ): string | undefined {
-    if (others.length === 0) return undefined;
+      const startMin = this.getPlannedDepartureMinutes(driver);
+      const routing = await this.routingProvider.calculateRoute(
+        candidateWaypoints,
+        truckProfile,
+        {
+          departureMinutes: startMin,
+          unloadingMinutesPerStore: this.settings.unloadingMinutesPerStore,
+        }
+      );
+      const { stops: schedule } = this.buildStopSchedule(
+        candidateWaypoints,
+        routing.estimatedDurationMinutes,
+        startMin
+      );
+      const totalWaitMinutes = this.respectReceivingHours
+        ? schedule.reduce((sum, item) => sum + item.waitMinutes, 0)
+        : 0;
+      const totalDurationWithUnloading =
+        routing.estimatedDurationMinutes +
+        entries.length * this.settings.unloadingMinutesPerStore +
+        totalWaitMinutes;
 
-    const runnerUp = others.reduce((min, cur) =>
-      cur.estimatedDieselCost + cur.estimatedDurationMinutes * 0.12 <
-      min.estimatedDieselCost + min.estimatedDurationMinutes * 0.12
-        ? cur
-        : min
-    );
+      trials.push({
+        id: crypto.randomUUID(),
+        label,
+        storeIds: entries.map((e) => e.store.id),
+        storeNames: entries.map((e) => e.store.name),
+        totalDistanceKm: routing.totalDistanceKm,
+        estimatedDurationMinutes: totalDurationWithUnloading,
+        totalWaitMinutes,
+        estimatedDieselCost: this.settings.estimateDieselCost(
+          routing.totalDistanceKm,
+          routing.estimatedTrafficLights,
+          routing.heavyManeuvers
+        ),
+        estimatedTrafficLights: routing.estimatedTrafficLights,
+        estimatedFinishTime: this.formatMinutesAsClock(
+          startMin + totalDurationWithUnloading
+        ),
+        isBest: false,
+        isChosen: false,
+      });
 
-    const minKm = Math.min(best.totalDistanceKm, ...others.map((o) => o.totalDistanceKm));
-    const minDiesel = Math.min(
-      best.estimatedDieselCost,
-      ...others.map((o) => o.estimatedDieselCost)
-    );
-    const minTime = Math.min(
-      best.estimatedDurationMinutes,
-      ...others.map((o) => o.estimatedDurationMinutes)
-    );
-
-    const savedKm = runnerUp.totalDistanceKm - best.totalDistanceKm;
-    const savedDiesel = runnerUp.estimatedDieselCost - best.estimatedDieselCost;
-    const savedMin = Math.round(
-      runnerUp.estimatedDurationMinutes - best.estimatedDurationMinutes
-    );
-    const savedLights =
-      runnerUp.estimatedTrafficLights - best.estimatedTrafficLights;
-
-    const parts: string[] = [];
-    if (savedKm >= 0.2) parts.push(`-${savedKm.toFixed(1)} km`);
-    if (savedDiesel >= 0.5) {
-      parts.push(`-R$ ${savedDiesel.toFixed(2).replace('.', ',')}`);
-    }
-    if (savedMin >= 2) parts.push(`-${savedMin} min`);
-    if (savedLights >= 3) parts.push(`-${savedLights} faróis`);
-
-    let headline = 'Melhor equilíbrio geral';
-    if (best.totalDistanceKm <= minKm + 0.05 && best.estimatedDieselCost <= minDiesel + 0.05) {
-      headline =
-        best.estimatedDurationMinutes <= minTime + 1
-          ? 'Menor km, diesel e tempo'
-          : 'Menor km e diesel';
-    } else if (best.estimatedDieselCost <= minDiesel + 0.05) {
-      headline = 'Menor custo de diesel';
-    } else if (best.estimatedDurationMinutes <= minTime + 1) {
-      headline = 'Mais rápida e menos trânsito';
-    }
-
-    return parts.length > 0 ? `${headline} (${parts.join(' · ')})` : headline;
-  }
-
-  private buildTwoOptRoundTripEntries(
-    originWaypoint: Waypoint | null,
-    returnWaypoint: Waypoint | null,
-    initial: ReadonlyArray<{ store: Store; waypoint: Waypoint }>
-  ): Array<{ store: Store; waypoint: Waypoint }> {
-    if (initial.length < 3) return [...initial];
-
-    const routeCost = (
-      seq: ReadonlyArray<{ store: Store; waypoint: Waypoint }>
-    ): number => {
-      let total = 0;
-      let prev = originWaypoint?.coordinate ?? seq[0].waypoint.coordinate;
-      for (const item of seq) {
-        total += prev.distanceKmTo(item.waypoint.coordinate);
-        prev = item.waypoint.coordinate;
+      if (streamProgress) {
+        this.rowTrials.set(
+          rowId,
+          this.trialEvaluator.evaluate(trials, this.optimizationPriority)
+        );
       }
-      if (returnWaypoint) {
-        total += prev.distanceKmTo(returnWaypoint.coordinate);
-      }
-      return total;
     };
 
-    let best = [...initial];
-    let bestCost = routeCost(best);
-    let improved = true;
+    await recordCandidate(initialLabel, resolved);
 
-    while (improved) {
-      improved = false;
-      for (let i = 0; i < best.length - 1; i++) {
-        for (let j = i + 1; j < best.length; j++) {
-          const candidate = [
-            ...best.slice(0, i),
-            ...best.slice(i, j + 1).reverse(),
-            ...best.slice(j + 1),
-          ];
-          const cost = routeCost(candidate);
-          if (cost + 0.01 < bestCost) {
-            best = candidate;
-            bestCost = cost;
-            improved = true;
-          }
-        }
-      }
+    if (resolved.length < 2) {
+      return trials;
     }
 
-    return best;
-  }
-
-  private markBestTrial(trials: ReadonlyArray<RouteTrialEntry>): RouteTrialEntry[] {
-    if (trials.length === 0) return [];
-    const scoreOf = (t: RouteTrialEntry): number =>
-      t.estimatedDieselCost + t.estimatedDurationMinutes * 0.45 + t.estimatedTrafficLights * 0.25;
-
-    const best = trials.reduce((min, cur) =>
-      scoreOf(cur) < scoreOf(min) ? cur : min
+    // Build full N×N directed road distance & duration matrix comparing every pair of stops mutually
+    const matrixWaypoints = [
+      ...(originWaypoint ? [originWaypoint] : []),
+      ...resolved.map((e) => e.waypoint),
+      ...(returnWaypoint ? [returnWaypoint] : []),
+    ];
+    const pairwiseMatrix = await this.routingProvider.calculatePairwiseMatrix(
+      matrixWaypoints,
+      truckProfile
     );
-    return trials.map((t) => ({ ...t, isBest: t.id === best.id }));
-  }
 
-  private buildNearestOrderEntries(
-    originWaypoint: Waypoint | null,
-    entries: ReadonlyArray<{ store: Store; waypoint: Waypoint }>
-  ): Array<{ store: Store; waypoint: Waypoint }> {
-    const remaining = [...entries];
-    const ordered: Array<{ store: Store; waypoint: Waypoint }> = [];
-    let currentCoord = originWaypoint?.coordinate ?? remaining[0]?.waypoint.coordinate;
+    const solverInput = {
+      stopCount: resolved.length,
+      hasOrigin: Boolean(originWaypoint),
+      hasReturn: Boolean(returnWaypoint),
+      matrix: pairwiseMatrix,
+      stopReceivingMinutes: resolved.map((e) =>
+        this.respectReceivingHours ? e.store.getReceivingStartMinutes() : null
+      ),
+      departureMinutes: this.getPlannedDepartureMinutes(driver),
+      unloadingMinutesPerStore: this.settings.unloadingMinutesPerStore,
+      dieselPricePerLiter: this.settings.dieselPricePerLiter,
+      truckKmPerLiter: this.settings.truckKmPerLiter,
+      priority: this.optimizationPriority,
+    };
 
-    while (remaining.length > 0 && currentCoord) {
-      let bestIdx = 0;
-      let bestDist = Number.POSITIVE_INFINITY;
-      remaining.forEach((entry, idx) => {
-        const dist = currentCoord!.distanceKmTo(entry.waypoint.coordinate);
-        if (dist < bestDist) {
-          bestDist = dist;
-          bestIdx = idx;
-        }
-      });
-      const [picked] = remaining.splice(bestIdx, 1);
-      ordered.push(picked);
-      currentCoord = picked.waypoint.coordinate;
+    const pairwiseCandidates = this.pairwiseSolver.solveCandidates(solverInput);
+    for (const candidate of pairwiseCandidates) {
+      const orderedEntries = candidate.orderedStopIndices.map(
+        (idx) => resolved[idx]
+      );
+      await recordCandidate(candidate.label, orderedEntries);
     }
 
-    return ordered;
+    if (
+      this.respectReceivingHours &&
+      resolved.some((e) => e.store.getReceivingStartMinutes() !== null)
+    ) {
+      const byOpening = [...resolved].sort((a, b) => {
+        const timeA = a.store.getReceivingStartMinutes() ?? 9999;
+        const timeB = b.store.getReceivingStartMinutes() ?? 9999;
+        return timeA - timeB;
+      });
+      await recordCandidate('Horário abertura', byOpening);
+    }
+
+    // Dedicated single-driver AI route optimization (preserving duplicate stores via indexed IDs)
+    const indexedResolved = resolved.map((entry, idx) => ({
+      keyId: `${entry.store.id}::${idx}`,
+      entry,
+      waypoint: new Waypoint(
+        `${entry.store.id}::${idx}`,
+        entry.store.name,
+        entry.waypoint.coordinate,
+        entry.store.getReceivingStartMinutes(),
+        'stop',
+        undefined,
+        entry.store.address
+      ),
+    }));
+
+    const aiInput = originWaypoint
+      ? [originWaypoint, ...indexedResolved.map((item) => item.waypoint)]
+      : indexedResolved.map((item) => item.waypoint);
+
+    const aiResult = await this.optimizer.optimize(aiInput, {
+      truckWeightTons: driver?.truckProfile.weightTons,
+      hasFixedOrigin: Boolean(originWaypoint),
+    });
+
+    const orderedAiWaypoints = originWaypoint
+      ? aiResult.orderedWaypoints.slice(1)
+      : aiResult.orderedWaypoints;
+
+    const byKeyId = new Map(
+      indexedResolved.map((item) => [item.keyId, item.entry])
+    );
+    const aiEntries = orderedAiWaypoints
+      .map((wp) => byKeyId.get(wp.id))
+      .filter((e): e is { store: Store; waypoint: Waypoint } => Boolean(e));
+
+    if (aiEntries.length === resolved.length) {
+      await recordCandidate(aiLabel, aiEntries);
+    }
+
+    return trials;
   }
 
   private async syncRowToMap(
@@ -1423,7 +2000,14 @@ export class RouteMatrixController {
 
       const driver = this.getDriverForRow(row);
       const truckProfile = driver?.truckProfile ?? TruckProfile.createDefault();
-      const routing = await this.routingProvider.calculateRoute(waypoints, truckProfile);
+      const routing = await this.routingProvider.calculateRoute(
+        waypoints,
+        truckProfile,
+        {
+          departureMinutes: this.getPlannedDepartureMinutes(driver),
+          unloadingMinutesPerStore: this.settings.unloadingMinutesPerStore,
+        }
+      );
 
       if (this.activeRowId !== rowId) return;
 
@@ -1451,7 +2035,8 @@ export class RouteMatrixController {
                 existingMetric.previousDieselCost ?? existingMetric.estimatedDieselCost,
             }
           : undefined,
-        Boolean(existingMetric?.previousDistanceKm !== undefined)
+        Boolean(existingMetric?.previousDistanceKm !== undefined),
+        driver
       );
 
       this.rowMetrics.set(rowId, nextMetrics);
@@ -1472,6 +2057,15 @@ export class RouteMatrixController {
         truckProfile,
       });
 
+      this.eventBus.emit('map:route-schedule-changed', {
+        schedule: {
+          departureTime: nextMetrics.departureTime,
+          estimatedFinishTime: nextMetrics.estimatedFinishTime,
+          returnTravelMinutes: nextMetrics.returnTravelMinutes,
+          unloadingMinutesPerStore: this.settings.unloadingMinutesPerStore,
+          stops: nextMetrics.stopSchedule,
+        },
+      });
       this.eventBus.emit('route:calculated', { routePlan });
     } catch {
       if (this.activeRowId === rowId) {
@@ -1490,17 +2084,23 @@ export class RouteMatrixController {
     heavyManeuvers: number,
     stopCount: number,
     baseline?: RowRouteMetrics,
-    keepBaseline = true
+    keepBaseline = true,
+    driver?: Driver | null
   ): RowRouteMetrics {
-    const startMinutes = this.getCurrentMinutes();
+    const startMinutes = this.getPlannedDepartureMinutes(driver);
     const totalUnloadingMinutes =
       stopCount * this.settings.unloadingMinutesPerStore;
-    const totalDurationMinutes = drivingDurationMinutes + totalUnloadingMinutes;
-    const stopSchedule = this.buildStopSchedule(
+    const { stops: stopSchedule, returnTravelMinutes } = this.buildStopSchedule(
       waypoints,
       drivingDurationMinutes,
       startMinutes
     );
+    const totalWaitMinutes = stopSchedule.reduce(
+      (sum, item) => sum + item.waitMinutes,
+      0
+    );
+    const totalDurationMinutes =
+      drivingDurationMinutes + totalUnloadingMinutes + totalWaitMinutes;
 
     const lastArrival =
       stopSchedule.length > 0
@@ -1510,6 +2110,7 @@ export class RouteMatrixController {
     return {
       totalDistanceKm,
       estimatedDurationMinutes: totalDurationMinutes,
+      totalWaitMinutes,
       estimatedDieselCost: this.settings.estimateDieselCost(
         totalDistanceKm,
         estimatedTrafficLights,
@@ -1524,6 +2125,7 @@ export class RouteMatrixController {
       stopCount,
       departureTime: this.formatMinutesAsClock(startMinutes),
       estimatedFinishTime: this.formatMinutesAsClock(lastArrival),
+      returnTravelMinutes,
       stopSchedule,
     };
   }
@@ -1532,8 +2134,10 @@ export class RouteMatrixController {
     waypoints: ReadonlyArray<Waypoint>,
     drivingDurationMinutes: number,
     startMinutes: number
-  ): StopScheduleItem[] {
-    if (waypoints.length < 2) return [];
+  ): { stops: StopScheduleItem[]; returnTravelMinutes: number } {
+    if (waypoints.length < 2) {
+      return { stops: [], returnTravelMinutes: 0 };
+    }
 
     const segmentDistances: number[] = [];
     let totalStraight = 0;
@@ -1544,7 +2148,8 @@ export class RouteMatrixController {
     }
 
     let elapsed = startMinutes;
-    const schedule: StopScheduleItem[] = [];
+    let returnTravelMinutes = 0;
+    const stops: StopScheduleItem[] = [];
 
     for (let i = 1; i < waypoints.length; i++) {
       const wp = waypoints[i];
@@ -1552,9 +2157,15 @@ export class RouteMatrixController {
         totalStraight > 0
           ? segmentDistances[i - 1] / totalStraight
           : 1 / (waypoints.length - 1);
-      elapsed += drivingDurationMinutes * legShare;
+      const legMinutes = drivingDurationMinutes * legShare;
+      elapsed += legMinutes;
 
-      if (wp.role !== 'stop') continue;
+      if (wp.role !== 'stop') {
+        if (wp.role === 'destination') {
+          returnTravelMinutes = Math.round(legMinutes);
+        }
+        continue;
+      }
 
       const opensAt = wp.formatReceivingTime();
       const waitMinutes =
@@ -1562,23 +2173,24 @@ export class RouteMatrixController {
           ? Math.round(wp.receivingStartMinutes - elapsed)
           : 0;
 
-      schedule.push({
-        order: Number(wp.markerText) || schedule.length + 1,
+      stops.push({
+        order: Number(wp.markerText) || stops.length + 1,
         name: wp.label.replace(/^Loja \d+:\s*/, ''),
         eta: this.formatMinutesAsClock(elapsed),
         opensAt,
         waitMinutes,
+        travelMinutes: Math.round(legMinutes),
       });
 
-      elapsed += this.settings.unloadingMinutesPerStore;
+      elapsed += waitMinutes + this.settings.unloadingMinutesPerStore;
     }
 
-    return schedule;
+    return { stops, returnTravelMinutes };
   }
 
-  private getCurrentMinutes(): number {
-    const now = new Date();
-    return now.getHours() * 60 + now.getMinutes();
+  private getPlannedDepartureMinutes(driver?: Driver | null): number {
+    const fallback = this.settings.getDepartureMinutes();
+    return driver ? driver.getDepartureMinutes(fallback) : fallback;
   }
 
   private formatMinutesAsClock(totalMinutes: number): string {
@@ -1629,10 +2241,14 @@ export class RouteMatrixController {
     for (const { store, columnNumber } of entries) {
       let coordinate = store.coordinate ?? this.coordinateCache.get(store.id);
       if (!coordinate) {
-        const geocoded = await this.geocoder.search(store.address);
-        if (!geocoded) continue;
-        coordinate = geocoded.coordinate;
-        this.coordinateCache.set(store.id, coordinate);
+        try {
+          const geocoded = await this.geocoder.search(store.address);
+          if (!geocoded) continue;
+          coordinate = geocoded.coordinate;
+          this.coordinateCache.set(store.id, coordinate);
+        } catch {
+          continue;
+        }
       }
       resolved.push({
         store,
@@ -1659,10 +2275,14 @@ export class RouteMatrixController {
     for (const store of stores) {
       let coordinate = store.coordinate ?? this.coordinateCache.get(store.id);
       if (!coordinate) {
-        const geocoded = await this.geocoder.search(store.address);
-        if (!geocoded) continue;
-        coordinate = geocoded.coordinate;
-        this.coordinateCache.set(store.id, coordinate);
+        try {
+          const geocoded = await this.geocoder.search(store.address);
+          if (!geocoded) continue;
+          coordinate = geocoded.coordinate;
+          this.coordinateCache.set(store.id, coordinate);
+        } catch {
+          continue;
+        }
       }
       resolved.push({
         store,
@@ -1752,12 +2372,14 @@ export class RouteMatrixController {
   }
 
   private persistAndEmit(): void {
+    this.isMatrixDirty = true;
     this.matrixRepository.saveAll(this.rows);
     this.emitMatrixState();
   }
 
   private emitMatrixState(): void {
     this.saveRowMetrics();
+    this.saveRowTrials();
     this.eventBus.emit('matrix:changed', {
       rows: this.rows,
       activeRowId: this.activeRowId,
@@ -1769,6 +2391,8 @@ export class RouteMatrixController {
       globalStartId: this.globalStartId,
       globalEndId: this.globalEndId,
       redistributeAcrossDrivers: this.redistributeAcrossDrivers,
+      optimizationPriority: this.optimizationPriority,
+      respectReceivingHours: this.respectReceivingHours,
     });
   }
 
@@ -1784,9 +2408,12 @@ export class RouteMatrixController {
     const origin = row ? this.getEffectiveOriginForRow(row) : this.settings.headquarters;
     const storeCount = row ? row.getFilledStoreIds().length : 0;
 
-    const title = `Rota (${storeCount} ${storeCount === 1 ? 'loja' : 'lojas'})`;
+    const storeCountLabel = `${storeCount} ${storeCount === 1 ? 'loja' : 'lojas'}`;
+    const title = driver
+      ? `${driver.name} (${storeCountLabel})`
+      : `Rota (${storeCountLabel})`;
     const subtitle = [
-      driver ? `Capacidade ${driver.truckProfile.weightTons}t` : '',
+      driver ? `Capacidade ${driver.truckProfile.getCapacityKg()} kg` : '',
       origin ? `Saída: ${origin.label}` : '',
     ]
       .filter(Boolean)

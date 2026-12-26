@@ -1,6 +1,8 @@
 import {
   IRoutingProvider,
+  PairwiseMatrix,
   RouteAlert,
+  RouteCalculationOptions,
   RoutingResult,
   TrafficLevel,
   TrafficSegment,
@@ -49,6 +51,12 @@ interface OsrmRouteResponse {
   routes?: OsrmCandidateRoute[];
 }
 
+interface OsrmTableResponse {
+  code: string;
+  distances?: Array<Array<number | null>>;
+  durations?: Array<Array<number | null>>;
+}
+
 interface UrbanFrictionStats {
   estimatedTrafficLights: number;
   trafficLightLocations: Coordinate[];
@@ -57,12 +65,16 @@ interface UrbanFrictionStats {
 }
 
 const OSRM_BASE_URL = 'https://router.project-osrm.org/route/v1/driving';
+const OSRM_TABLE_BASE_URL = 'https://router.project-osrm.org/table/v1/driving';
+const OSRM_MAX_TABLE_WAYPOINTS = 95;
+const URBAN_ROAD_DETOUR_FACTOR = 1.28;
 const FALLBACK_AVERAGE_SPEED_KMH = 45;
 
 export class OsrmRoutingProvider implements IRoutingProvider {
   public async calculateRoute(
     waypoints: ReadonlyArray<Waypoint>,
-    truckProfile: TruckProfile
+    truckProfile: TruckProfile,
+    options?: RouteCalculationOptions
   ): Promise<RoutingResult> {
     if (waypoints.length < 2) {
       return {
@@ -78,15 +90,119 @@ export class OsrmRoutingProvider implements IRoutingProvider {
     }
 
     try {
-      return await this.fetchOsrmRoute(waypoints, truckProfile);
+      return await this.fetchOsrmRoute(waypoints, truckProfile, options);
     } catch {
       return this.buildFallbackRoute(waypoints, truckProfile);
     }
   }
 
-  private async fetchOsrmRoute(
+  public async calculatePairwiseMatrix(
     waypoints: ReadonlyArray<Waypoint>,
     truckProfile: TruckProfile
+  ): Promise<PairwiseMatrix> {
+    const size = waypoints.length;
+    if (size === 0) {
+      return { size: 0, distancesKm: [], durationsMinutes: [] };
+    }
+
+    if (size <= OSRM_MAX_TABLE_WAYPOINTS) {
+      try {
+        return await this.fetchOsrmPairwiseMatrix(waypoints, truckProfile);
+      } catch {
+        // Fall back to road-adjusted geometric matrix below
+      }
+    }
+
+    return this.buildFallbackPairwiseMatrix(waypoints, truckProfile);
+  }
+
+  private async fetchOsrmPairwiseMatrix(
+    waypoints: ReadonlyArray<Waypoint>,
+    truckProfile: TruckProfile
+  ): Promise<PairwiseMatrix> {
+    const coordsPath = waypoints
+      .map((wp) => `${wp.coordinate.lng},${wp.coordinate.lat}`)
+      .join(';');
+
+    const url = `${OSRM_TABLE_BASE_URL}/${coordsPath}?annotations=distance,duration`;
+    const response = await fetch(url);
+    if (!response.ok) {
+      throw new Error(`OSRM Table API status ${response.status}`);
+    }
+
+    const data = (await response.json()) as OsrmTableResponse;
+    if (data.code !== 'Ok' || !data.durations) {
+      throw new Error('Invalid OSRM Table API response');
+    }
+
+    const size = waypoints.length;
+    const durationMultiplier =
+      truckProfile.getTruckDurationMultiplier() * this.getRushHourMultiplier();
+    const fallback = this.buildFallbackPairwiseMatrix(waypoints, truckProfile);
+
+    const distancesKm: number[][] = Array.from({ length: size }, () =>
+      new Array<number>(size).fill(0)
+    );
+    const durationsMinutes: number[][] = Array.from({ length: size }, () =>
+      new Array<number>(size).fill(0)
+    );
+
+    for (let i = 0; i < size; i += 1) {
+      for (let j = 0; j < size; j += 1) {
+        if (i === j) continue;
+
+        const rawDistMeters = data.distances?.[i]?.[j] ?? null;
+        const rawDurSeconds = data.durations[i]?.[j] ?? null;
+
+        distancesKm[i][j] =
+          rawDistMeters !== null && Number.isFinite(rawDistMeters)
+            ? rawDistMeters / 1000
+            : fallback.distancesKm[i][j];
+
+        durationsMinutes[i][j] =
+          rawDurSeconds !== null && Number.isFinite(rawDurSeconds)
+            ? (rawDurSeconds / 60) * durationMultiplier
+            : fallback.durationsMinutes[i][j];
+      }
+    }
+
+    return { size, distancesKm, durationsMinutes };
+  }
+
+  private buildFallbackPairwiseMatrix(
+    waypoints: ReadonlyArray<Waypoint>,
+    truckProfile: TruckProfile
+  ): PairwiseMatrix {
+    const size = waypoints.length;
+    const durationMultiplier =
+      truckProfile.getTruckDurationMultiplier() * this.getRushHourMultiplier();
+
+    const distancesKm: number[][] = Array.from({ length: size }, () =>
+      new Array<number>(size).fill(0)
+    );
+    const durationsMinutes: number[][] = Array.from({ length: size }, () =>
+      new Array<number>(size).fill(0)
+    );
+
+    for (let i = 0; i < size; i += 1) {
+      for (let j = 0; j < size; j += 1) {
+        if (i === j) continue;
+        const roadKm =
+          waypoints[i].coordinate.distanceKmTo(waypoints[j].coordinate) *
+          URBAN_ROAD_DETOUR_FACTOR;
+        const baseMinutes = (roadKm / FALLBACK_AVERAGE_SPEED_KMH) * 60;
+        distancesKm[i][j] = roadKm;
+        durationsMinutes[i][j] = baseMinutes * durationMultiplier;
+      }
+    }
+
+    return { size, distancesKm, durationsMinutes };
+  }
+
+  private async fetchOsrmRoute(
+    waypoints: ReadonlyArray<Waypoint>,
+    truckProfile: TruckProfile,
+    options?: RouteCalculationOptions
   ): Promise<RoutingResult> {
     const coordsPath = waypoints
       .map((wp) => `${wp.coordinate.lng},${wp.coordinate.lat}`)
@@ -104,7 +220,7 @@ export class OsrmRoutingProvider implements IRoutingProvider {
       throw new Error('No route returned by OSRM');
     }
 
-    const rushMultiplier = this.getRushHourMultiplier();
+    const rushMultiplier = this.getRushHourMultiplier(options?.departureMinutes);
     const evaluated = candidates.map((route) => {
       const friction = this.analyzeUrbanFriction(route.legs ?? []);
       const totalDistanceKm = route.distance / 1000;
@@ -145,7 +261,8 @@ export class OsrmRoutingProvider implements IRoutingProvider {
       trafficSegments,
       truckProfile,
       rushMultiplier,
-      best.friction
+      best.friction,
+      options
     );
 
     return {
@@ -288,7 +405,8 @@ export class OsrmRoutingProvider implements IRoutingProvider {
     trafficSegments: ReadonlyArray<TrafficSegment>,
     truckProfile: TruckProfile,
     rushMultiplier: number,
-    friction: UrbanFrictionStats
+    friction: UrbanFrictionStats,
+    options?: RouteCalculationOptions
   ): RouteAlert[] {
     const alerts: RouteAlert[] = [];
 
@@ -317,21 +435,35 @@ export class OsrmRoutingProvider implements IRoutingProvider {
     }
 
     const now = new Date();
-    let elapsedMinutes = now.getHours() * 60 + now.getMinutes();
+    let elapsedMinutes =
+      typeof options?.departureMinutes === 'number' &&
+      Number.isFinite(options.departureMinutes)
+        ? options.departureMinutes
+        : now.getHours() * 60 + now.getMinutes();
+    const unloadingMinutes = Math.max(0, options?.unloadingMinutesPerStore ?? 0);
     const factor = truckProfile.getTruckDurationMultiplier() * rushMultiplier;
 
     for (let i = 0; i < legs.length; i++) {
       elapsedMinutes += (legs[i].duration / 60) * factor;
       const target = waypoints[i + 1];
-      if (!target || target.receivingStartMinutes === null) continue;
+      if (!target) continue;
 
-      if (elapsedMinutes < target.receivingStartMinutes - 5) {
-        const waitMin = Math.round(target.receivingStartMinutes - elapsedMinutes);
-        alerts.push({
-          severity: 'warning',
-          title: `${target.label}: chegada ~${waitMin} min antes da abertura`,
-          coordinate: target.coordinate,
-        });
+      if (target.receivingStartMinutes !== null) {
+        if (elapsedMinutes < target.receivingStartMinutes - 5) {
+          const waitMin = Math.round(target.receivingStartMinutes - elapsedMinutes);
+          alerts.push({
+            severity: 'warning',
+            title: `${target.label}: chegada ~${waitMin} min antes da abertura`,
+            coordinate: target.coordinate,
+          });
+          elapsedMinutes = target.receivingStartMinutes;
+        } else if (elapsedMinutes < target.receivingStartMinutes) {
+          elapsedMinutes = target.receivingStartMinutes;
+        }
+      }
+
+      if (target.role === 'stop') {
+        elapsedMinutes += unloadingMinutes;
       }
     }
 
@@ -345,8 +477,11 @@ export class OsrmRoutingProvider implements IRoutingProvider {
     return alerts;
   }
 
-  private getRushHourMultiplier(): number {
-    const hour = new Date().getHours();
+  private getRushHourMultiplier(departureMinutes?: number): number {
+    const hour =
+      typeof departureMinutes === 'number' && Number.isFinite(departureMinutes)
+        ? Math.floor((((Math.round(departureMinutes) % 1440) + 1440) % 1440) / 60)
+        : new Date().getHours();
     if ((hour >= 7 && hour <= 9) || (hour >= 17 && hour <= 19)) {
       return 1.28;
     }

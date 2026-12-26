@@ -1,5 +1,6 @@
 import { AppSettings } from '../../domain/models/AppSettings';
 import { Coordinate } from '../../domain/models/Coordinate';
+import { GeocodingSuggestion } from '../../domain/interfaces/IGeocoder';
 import { DailyItinerary } from '../../domain/models/DailyItinerary';
 import { Driver } from '../../domain/models/Driver';
 import { DriverRouteAssignment } from '../../domain/models/DriverRouteAssignment';
@@ -8,13 +9,28 @@ import { Store } from '../../domain/models/Store';
 import { TruckProfile } from '../../domain/models/TruckProfile';
 import { Waypoint } from '../../domain/models/Waypoint';
 
-export type NavigationTab = 'routes' | 'itineraries' | 'stores' | 'drivers' | 'settings';
+export type NavigationTab =
+  | 'home'
+  | 'routes'
+  | 'itineraries'
+  | 'stores'
+  | 'drivers'
+  | 'settings';
 
 export interface MapLayerOptions {
   showFlow: boolean;
   showTraffic: boolean;
   showTrafficLights: boolean;
   showAlerts: boolean;
+  showSchedule: boolean;
+}
+
+export interface RouteScheduleOverlay {
+  departureTime: string;
+  estimatedFinishTime: string;
+  returnTravelMinutes?: number;
+  unloadingMinutesPerStore?: number;
+  stops: ReadonlyArray<StopScheduleItem>;
 }
 
 export interface StoreMapDetails {
@@ -28,8 +44,21 @@ export interface StoreMapDetails {
   order: number;
   driverName: string;
   eta: string | null;
+  waitMinutes?: number;
   lat: number;
   lng: number;
+}
+
+export type OptimizationPriority =
+  | 'balanced'
+  | 'shortest'
+  | 'cheapest'
+  | 'fewest-lights'
+  | 'fastest';
+
+export interface DailyOrderItem {
+  storeId: string;
+  weightKg: number;
 }
 
 export interface StopScheduleItem {
@@ -38,6 +67,7 @@ export interface StopScheduleItem {
   eta: string;
   opensAt: string | null;
   waitMinutes: number;
+  travelMinutes?: number;
 }
 
 export interface RouteTrialEntry {
@@ -47,6 +77,7 @@ export interface RouteTrialEntry {
   storeNames: string[];
   totalDistanceKm: number;
   estimatedDurationMinutes: number;
+  totalWaitMinutes?: number;
   estimatedDieselCost: number;
   estimatedTrafficLights: number;
   estimatedFinishTime: string;
@@ -58,6 +89,7 @@ export interface RouteTrialEntry {
 export interface RowRouteMetrics {
   totalDistanceKm: number;
   estimatedDurationMinutes: number;
+  totalWaitMinutes?: number;
   estimatedDieselCost: number;
   estimatedTrafficLights: number;
   previousDistanceKm?: number;
@@ -66,6 +98,7 @@ export interface RowRouteMetrics {
   stopCount: number;
   departureTime: string;
   estimatedFinishTime: string;
+  returnTravelMinutes?: number;
   stopSchedule: StopScheduleItem[];
 }
 
@@ -76,6 +109,7 @@ export interface AppEvents {
   'map:close-requested': void;
   'map:layers-changed': { layers: MapLayerOptions };
   'map:store-details-changed': { details: StoreMapDetails | null };
+  'map:route-schedule-changed': { schedule: RouteScheduleOverlay | null };
   'map:visibility-changed': {
     isOpen: boolean;
     title: string;
@@ -89,7 +123,10 @@ export interface AppEvents {
   'matrix:row-optimize-requested': { rowId: string };
   'matrix:apply-trial-requested': { rowId: string; storeIds: string[] };
   'matrix:optimize-all-requested': void;
+  'optimize:modal-open-requested': void;
   'matrix:optimize-mode-changed': { redistributeAcrossDrivers: boolean };
+  'matrix:optimization-priority-changed': { priority: OptimizationPriority };
+  'matrix:respect-receiving-hours-changed': { respectReceivingHours: boolean };
   'matrix:endpoints-changed': { startId: string; endId: string };
   'matrix:row-selected': { rowId: string };
   'matrix:row-driver-changed': { rowId: string; driverId: string | null };
@@ -101,6 +138,12 @@ export interface AppEvents {
   'matrix:store-append-requested': {
     rowId: string;
     storeId: string;
+  };
+  'matrix:store-insert-requested': {
+    rowId: string;
+    storeId: string;
+    index: number;
+    weightKg: number | null;
   };
   'matrix:store-remove-requested': {
     rowId: string;
@@ -122,6 +165,13 @@ export interface AppEvents {
     storeIndex: number;
   };
   'matrix:randomize-weights-requested': void;
+  'matrix:simulate-daily-orders-requested': void;
+  'matrix:view-day-stores-map-requested': void;
+  'matrix:daily-orders-organize-requested': {
+    date: string;
+    vehicleCount: number;
+  };
+  'matrix:daily-orders-changed': { orders: ReadonlyArray<DailyOrderItem> };
   'matrix:changed': {
     rows: ReadonlyArray<DriverRouteAssignment>;
     activeRowId: string | null;
@@ -133,6 +183,19 @@ export interface AppEvents {
     globalStartId: string;
     globalEndId: string;
     redistributeAcrossDrivers: boolean;
+    optimizationPriority: OptimizationPriority;
+    respectReceivingHours: boolean;
+  };
+  'matrix:date-change-requested': { targetDate: string; currentDate: string };
+  'matrix:date-switch-confirmed': {
+    targetDate: string;
+    currentDate: string;
+    action: 'save' | 'discard';
+  };
+  'matrix:date-changed': { date: string; loadedFromItinerary: boolean };
+  'itinerary:unsaved-changes-confirmation-needed': {
+    currentDate: string;
+    targetDate: string;
   };
   'itinerary:save-requested': { date: string; overwrite?: boolean };
   'itinerary:saved': { date: string; overwritten: boolean };
@@ -143,6 +206,12 @@ export interface AppEvents {
   };
   'itinerary:load-requested': { itineraryId: string };
   'itinerary:loaded': { itineraryId: string; date: string };
+  'itinerary:delete-confirmation-needed': {
+    itineraryId: string;
+    date: string;
+    totalKm: number;
+    totalDiesel: number;
+  };
   'itinerary:delete-requested': { itineraryId: string };
   'itineraries:changed': { itineraries: ReadonlyArray<DailyItinerary> };
   'waypoints:changed': { waypoints: ReadonlyArray<Waypoint> };
@@ -155,7 +224,20 @@ export interface AppEvents {
     address: string;
     streetNumber: string;
   };
+  'store:address-suggest-requested': {
+    query: string;
+  };
+  'store:address-suggestions-updated': {
+    suggestions: ReadonlyArray<GeocodingSuggestion>;
+  };
+  'store:address-suggestion-selected': {
+    name: string;
+    suggestion: GeocodingSuggestion;
+  };
   'store:address-resolved': { fullAddress: string };
+  'store:address-picked-from-map': { fullAddress: string };
+  'store:editing-changed': { isEditing: boolean; storeId?: string | null };
+  'store:view-on-map-requested': { storeId: string };
   'store:create-requested': {
     name: string;
     address: string;
@@ -184,6 +266,7 @@ export interface AppEvents {
     truckProfile: TruckProfile;
     originAddress: string;
     originNumber: string;
+    departureTime: string;
   };
   'driver:update-requested': {
     driverId: string;
@@ -194,6 +277,7 @@ export interface AppEvents {
     truckProfile: TruckProfile;
     originAddress: string;
     originNumber: string;
+    departureTime: string;
   };
   'driver:delete-requested': { driverId: string };
   'drivers:changed': {
@@ -216,6 +300,8 @@ export interface AppEvents {
     dieselPricePerLiter: number;
     truckKmPerLiter: number;
     unloadingMinutesPerStore: number;
+    defaultVehicleCapacityKg: number;
+    defaultDepartureTime: string;
   };
   'settings:changed': { settings: AppSettings };
   'app:error': { message: string };

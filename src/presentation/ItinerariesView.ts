@@ -268,8 +268,16 @@ export class ItinerariesView {
         button.addEventListener('click', (event) => {
           event.stopPropagation();
           const itineraryId = button.dataset.deleteItineraryId;
-          if (itineraryId) {
-            this.eventBus.emit('itinerary:delete-requested', { itineraryId });
+          const itinerary = this.itineraries.find(
+            (item) => item.id === itineraryId
+          );
+          if (itinerary) {
+            this.eventBus.emit('itinerary:delete-confirmation-needed', {
+              itineraryId: itinerary.id,
+              date: itinerary.date,
+              totalKm: itinerary.getTotalDistanceKm(),
+              totalDiesel: itinerary.getTotalDieselCost(),
+            });
           }
         });
       });

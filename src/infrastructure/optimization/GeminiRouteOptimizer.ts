@@ -185,6 +185,8 @@ export class GeminiRouteOptimizer implements IRouteOptimizer, IFleetOptimizer {
 
     const vehicleSpecs = drivers.map((d) => ({
       rowId: d.rowId,
+      driverId: d.driverId ?? null,
+      motorista: d.driverName ?? 'Sem motorista definido',
       capacidadeMaximaKg: this.normalizeCapacityKg(d.truckWeightTons),
       saida: d.origin
         ? {
@@ -202,6 +204,8 @@ export class GeminiRouteOptimizer implements IRouteOptimizer, IFleetOptimizer {
       lng: Number(s.lng.toFixed(5)),
       pesoKg: s.weightKg,
       recebeAPartirDas: s.receivingStartTime,
+      motoristaHabitualId: s.habitualDriverId ?? null,
+      motoristaHabitual: s.habitualDriverName ?? null,
     }));
 
     return [
@@ -210,9 +214,11 @@ export class GeminiRouteOptimizer implements IRouteOptimizer, IFleetOptimizer {
       'REDISTRIBUA e ORDENE todas as entregas abaixo entre os veículos disponíveis.',
       'Regras obrigatórias:',
       '1. CAPACIDADE DE CARGA (PRIORIDADE MÁXIMA): a soma de "pesoKg" dos itens atribuídos a cada veículo NÃO pode ultrapassar "capacidadeMaximaKg". Mova entregas de veículos sobrecarregados para veículos com espaço livre.',
-      '2. AGRUPAMENTO POR REGIÃO GEOGRÁFICA: divida as entregas por setores/zonas próximas (Norte, Sul, Leste, Oeste, Centro) para que um mesmo caminhão NÃO atravesse a cidade de ponta a ponta desnecessariamente.',
-      '3. DENTRO DE CADA VEÍCULO, ORDENE A ROTA NA MELHOR SEQUÊNCIA REAL DE VIAGEM: saindo da "saida" do veículo, seguindo um circuito contínuo sem zigue-zague por vias expressas (Marginais/avenidas principais), minimizando km total, faróis, consumo de diesel e respeitando "recebeAPartirDas".',
-      '4. Cada "itemId" deve aparecer EXATAMENTE UMA VEZ no resultado final.',
+      '2. BALANCEAMENTO ENTRE MOTORISTAS: distribua a quantidade de lojas e o peso de forma equilibrada entre os veículos disponíveis (ex.: com 10 lojas e 2 motoristas, busque algo próximo de 5 e 5 ou 6 e 4, evitando 9 e 1).',
+      '3. MOTORISTA HABITUAL: quando possível e sem violar capacidade nem gerar grande desvio geográfico, atribua cada loja ao veículo cujo "driverId" corresponde ao "motoristaHabitualId" da entrega.',
+      '4. AGRUPAMENTO POR REGIÃO GEOGRÁFICA: divida as entregas por setores/zonas próximas (Norte, Sul, Leste, Oeste, Centro) para que um mesmo caminhão NÃO atravesse a cidade de ponta a ponta desnecessariamente.',
+      '5. DENTRO DE CADA VEÍCULO, ORDENE A ROTA NA MELHOR SEQUÊNCIA REAL DE VIAGEM: saindo da "saida" do veículo, seguindo um circuito contínuo sem zigue-zague por vias expressas (Marginais/avenidas principais), minimizando km total, faróis, consumo de diesel e respeitando "recebeAPartirDas".',
+      '6. Cada "itemId" deve aparecer EXATAMENTE UMA VEZ no resultado final.',
       `Veículos: ${JSON.stringify(vehicleSpecs)}`,
       `Entregas: ${JSON.stringify(itemSpecs)}`,
       'Retorne APENAS JSON puro no formato: {"assignments":[{"rowId":"...","itemIds":["item-0","item-1"]}]}',
@@ -310,6 +316,7 @@ export class GeminiRouteOptimizer implements IRouteOptimizer, IFleetOptimizer {
   ): FleetRowAssignment[] {
     const bins = drivers.map((driver) => ({
       rowId: driver.rowId,
+      driverId: driver.driverId ?? null,
       capacityKg: this.normalizeCapacityKg(driver.truckWeightTons),
       usedKg: 0,
       origin: driver.origin
@@ -318,7 +325,7 @@ export class GeminiRouteOptimizer implements IRouteOptimizer, IFleetOptimizer {
       items: [] as FleetDeliveryItemInput[],
     }));
 
-    // Place heavier deliveries first (First-Fit Decreasing with geographic affinity)
+    // Place heavier deliveries first (First-Fit Decreasing with geographic & habitual driver affinity)
     const sortedItems = [...items].sort((a, b) => b.weightKg - a.weightKg);
 
     for (const item of sortedItems) {
@@ -334,11 +341,13 @@ export class GeminiRouteOptimizer implements IRouteOptimizer, IFleetOptimizer {
       for (const bin of pool) {
         const refCoord = this.getBinCentroid(bin) ?? bin.origin;
         const distKm = refCoord ? refCoord.distanceKmTo(itemCoord) : 0;
+        const habitualBonus =
+          item.habitualDriverId && bin.driverId === item.habitualDriverId ? -12 : 0;
         const overloadPenalty =
           bin.usedKg + item.weightKg > bin.capacityKg
             ? (bin.usedKg + item.weightKg - bin.capacityKg) * 0.5
             : 0;
-        const score = distKm + overloadPenalty;
+        const score = distKm + overloadPenalty + habitualBonus;
         if (score < bestScore) {
           bestScore = score;
           chosen = bin;

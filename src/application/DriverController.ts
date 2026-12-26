@@ -1,12 +1,15 @@
 import { AppEvents } from '../core/events/AppEvents';
 import { EventBus } from '../core/events/EventBus';
 import { IGeocoder } from '../domain/interfaces/IGeocoder';
+import { IKeyValueStore } from '../domain/interfaces/IKeyValueStore';
 import { IRepository } from '../domain/interfaces/IRepository';
 import { Coordinate } from '../domain/models/Coordinate';
 import { Driver } from '../domain/models/Driver';
 import { OriginLocation } from '../domain/models/OriginLocation';
 import { TruckProfile } from '../domain/models/TruckProfile';
 import { Waypoint } from '../domain/models/Waypoint';
+
+const DRIVER_DEPARTURE_TIMES_KEY = 'driver-departure-times';
 
 interface OriginPreviewSnapshot {
   cacheKey: string;
@@ -23,9 +26,18 @@ export class DriverController {
   constructor(
     private readonly eventBus: EventBus<AppEvents>,
     private readonly repository: IRepository<Driver>,
-    private readonly geocoder: IGeocoder
+    private readonly geocoder: IGeocoder,
+    private readonly stateStore: IKeyValueStore
   ) {
-    this.drivers = this.repository.getAll();
+    const savedDepartureTimes =
+      this.stateStore.get<Record<string, string>>(DRIVER_DEPARTURE_TIMES_KEY) ??
+      {};
+    this.drivers = this.repository.getAll().map((driver) => {
+      const savedTime = savedDepartureTimes[driver.id];
+      return savedTime && !driver.departureTime
+        ? driver.withDepartureTime(savedTime)
+        : driver;
+    });
     this.registerEventListeners();
   }
 
@@ -51,6 +63,7 @@ export class DriverController {
         truckProfile,
         originAddress,
         originNumber,
+        departureTime,
       }) => {
         void this.createDriver(
           name,
@@ -59,7 +72,8 @@ export class DriverController {
           phone,
           truckProfile,
           originAddress,
-          originNumber
+          originNumber,
+          departureTime
         );
       }
     );
@@ -75,6 +89,7 @@ export class DriverController {
         truckProfile,
         originAddress,
         originNumber,
+        departureTime,
       }) => {
         void this.updateDriver(
           driverId,
@@ -84,7 +99,8 @@ export class DriverController {
           phone,
           truckProfile,
           originAddress,
-          originNumber
+          originNumber,
+          departureTime
         );
       }
     );
@@ -118,7 +134,8 @@ export class DriverController {
     phone: string,
     truckProfile: TruckProfile,
     originAddress: string,
-    originNumber: string
+    originNumber: string,
+    departureTime: string
   ): Promise<void> {
     if (!name.trim()) return;
 
@@ -135,7 +152,8 @@ export class DriverController {
         plate,
         phone,
         truckProfile,
-        customOrigin
+        customOrigin,
+        departureTime.trim() || null
       )
     );
     this.lastOriginPreview = null;
@@ -149,7 +167,8 @@ export class DriverController {
     phone: string,
     truckProfile: TruckProfile,
     originAddress: string,
-    originNumber: string
+    originNumber: string,
+    departureTime: string
   ): Promise<void> {
     const existing = this.drivers.find((d) => d.id === driverId);
     if (!existing || !name.trim()) return;
@@ -183,10 +202,12 @@ export class DriverController {
               : null,
           }
         : null,
+      departureTime: departureTime.trim() || null,
     });
 
     this.drivers = this.drivers.map((d) => (d.id === driverId ? updated : d));
     this.repository.saveAll(this.drivers);
+    this.persistDriverDepartureTimes();
     this.lastOriginPreview = null;
     this.emitDriversChanged();
   }
@@ -289,13 +310,25 @@ export class DriverController {
   private addDriver(driver: Driver): void {
     this.drivers = [driver, ...this.drivers];
     this.repository.saveAll(this.drivers);
+    this.persistDriverDepartureTimes();
     this.emitDriversChanged();
   }
 
   private removeDriver(driverId: string): void {
     this.drivers = this.drivers.filter((driver) => driver.id !== driverId);
     this.repository.saveAll(this.drivers);
+    this.persistDriverDepartureTimes();
     this.emitDriversChanged();
+  }
+
+  private persistDriverDepartureTimes(): void {
+    const map: Record<string, string> = {};
+    for (const driver of this.drivers) {
+      if (driver.departureTime) {
+        map[driver.id] = driver.departureTime;
+      }
+    }
+    this.stateStore.set(DRIVER_DEPARTURE_TIMES_KEY, map);
   }
 
   private emitDriversChanged(): void {

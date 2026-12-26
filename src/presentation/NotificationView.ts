@@ -22,6 +22,20 @@ export class NotificationView {
       }
     );
 
+    this.eventBus.on(
+      'itinerary:delete-confirmation-needed',
+      ({ itineraryId, date, totalKm, totalDiesel }) => {
+        this.showDeletePrompt(itineraryId, date, totalKm, totalDiesel);
+      }
+    );
+
+    this.eventBus.on(
+      'itinerary:unsaved-changes-confirmation-needed',
+      ({ currentDate, targetDate }) => {
+        this.showUnsavedChangesPrompt(currentDate, targetDate);
+      }
+    );
+
     this.eventBus.on('itinerary:saved', ({ date, overwritten }) => {
       this.showSavedToast(date, overwritten);
     });
@@ -105,6 +119,125 @@ export class NotificationView {
         this.eventBus.emit('itinerary:save-requested', {
           date,
           overwrite: true,
+        });
+      });
+
+    document.body.appendChild(banner);
+    this.activeBanner = banner;
+    window.addEventListener('keydown', this.handleKeyDown);
+  }
+
+  private showDeletePrompt(
+    itineraryId: string,
+    date: string,
+    totalKm: number,
+    totalDiesel: number
+  ): void {
+    this.dismiss();
+
+    const formattedDate = this.formatDateBr(date);
+    const kmText = totalKm.toFixed(1);
+    const dieselText = totalDiesel.toFixed(2).replace('.', ',');
+
+    const banner = document.createElement('div');
+    banner.className = 'app-notification';
+    banner.setAttribute('role', 'alertdialog');
+    banner.setAttribute('aria-live', 'assertive');
+    banner.innerHTML = `
+      <div class="app-notification-icon app-notification-icon-danger" aria-hidden="true">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="3 6 5 6 21 6"></polyline>
+          <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path>
+          <path d="M10 11v6"></path>
+          <path d="M14 11v6"></path>
+          <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"></path>
+        </svg>
+      </div>
+      <div class="app-notification-body">
+        <strong class="app-notification-title">Apagar itinerário de ${formattedDate}?</strong>
+        <p class="app-notification-desc">
+          ${kmText} km · R$ ${dieselText}. Essa ação não pode ser desfeita.
+        </p>
+        <div class="app-notification-actions">
+          <button type="button" class="btn-outline app-notif-cancel">Cancelar</button>
+          <button type="button" class="btn-primary-sm app-notif-danger">Apagar</button>
+        </div>
+      </div>
+    `;
+
+    banner
+      .querySelector('.app-notif-cancel')
+      ?.addEventListener('click', () => this.dismiss());
+
+    banner
+      .querySelector('.app-notif-danger')
+      ?.addEventListener('click', () => {
+        this.dismiss();
+        this.eventBus.emit('itinerary:delete-requested', { itineraryId });
+      });
+
+    document.body.appendChild(banner);
+    this.activeBanner = banner;
+    window.addEventListener('keydown', this.handleKeyDown);
+  }
+
+  private showUnsavedChangesPrompt(
+    currentDate: string,
+    targetDate: string
+  ): void {
+    this.dismiss();
+
+    const currentLabel = this.formatDateBr(currentDate);
+    const targetLabel = this.formatDateBr(targetDate);
+
+    const banner = document.createElement('div');
+    banner.className = 'app-notification';
+    banner.setAttribute('role', 'alertdialog');
+    banner.setAttribute('aria-live', 'assertive');
+    banner.innerHTML = `
+      <div class="app-notification-icon" aria-hidden="true">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+          <line x1="12" y1="9" x2="12" y2="13"></line>
+          <line x1="12" y1="17" x2="12.01" y2="17"></line>
+        </svg>
+      </div>
+      <div class="app-notification-body">
+        <strong class="app-notification-title">Alterações não salvas em ${currentLabel}</strong>
+        <p class="app-notification-desc">
+          Deseja salvar o itinerário atual antes de mudar para ${targetLabel}?
+        </p>
+        <div class="app-notification-actions">
+          <button type="button" class="btn-outline app-notif-cancel">Cancelar</button>
+          <button type="button" class="btn-outline app-notif-discard">Descartar</button>
+          <button type="button" class="btn-primary-sm app-notif-confirm">Salvar</button>
+        </div>
+      </div>
+    `;
+
+    banner
+      .querySelector('.app-notif-cancel')
+      ?.addEventListener('click', () => this.dismiss());
+
+    banner
+      .querySelector('.app-notif-discard')
+      ?.addEventListener('click', () => {
+        this.dismiss();
+        this.eventBus.emit('matrix:date-switch-confirmed', {
+          currentDate,
+          targetDate,
+          action: 'discard',
+        });
+      });
+
+    banner
+      .querySelector('.app-notif-confirm')
+      ?.addEventListener('click', () => {
+        this.dismiss();
+        this.eventBus.emit('matrix:date-switch-confirmed', {
+          currentDate,
+          targetDate,
+          action: 'save',
         });
       });
 

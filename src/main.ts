@@ -22,20 +22,27 @@ import { NominatimGeocoder } from './infrastructure/geocoding/NominatimGeocoder'
 import { GeminiRouteOptimizer } from './infrastructure/optimization/GeminiRouteOptimizer';
 import { TruckRouteOptimizer } from './infrastructure/optimization/TruckRouteOptimizer';
 import { OsrmRoutingProvider } from './infrastructure/routing/OsrmRoutingProvider';
-import { LocalStorageRepository } from './infrastructure/storage/LocalStorageRepository';
+import { SqliteKeyValueStore } from './infrastructure/storage/SqliteKeyValueStore';
+import { SqliteRepository } from './infrastructure/storage/SqliteRepository';
+import { SqliteStorageClient } from './infrastructure/storage/SqliteStorageClient';
 import { StoragePrefixMigrator } from './infrastructure/storage/StoragePrefixMigrator';
 import { DriversView } from './presentation/DriversView';
+import { HomeView } from './presentation/HomeView';
 import { ItinerariesView } from './presentation/ItinerariesView';
 import { MapPanelView } from './presentation/MapPanelView';
 import { NavigationRailView } from './presentation/NavigationRailView';
 import { NotificationView } from './presentation/NotificationView';
+import { OptimizeModalView } from './presentation/OptimizeModalView';
 import { RouteMatrixView } from './presentation/RouteMatrixView';
 import { SettingsView } from './presentation/SettingsView';
 import { StoresView } from './presentation/StoresView';
 import { TitlebarView } from './presentation/TitlebarView';
 
-function bootstrap(): void {
+async function bootstrap(): Promise<void> {
   new StoragePrefixMigrator('routefy:', 'rumo:').migrate();
+
+  const sqliteClient = new SqliteStorageClient();
+  await sqliteClient.initialize();
 
   const eventBus = new EventBus<AppEvents>();
 
@@ -50,33 +57,51 @@ function bootstrap(): void {
   const routingProvider = new OsrmRoutingProvider();
   const geocoder = new NominatimGeocoder();
 
-  const storeRepository = new LocalStorageRepository<Store>(
-    'rumo:stores',
+  const stateStore = new SqliteKeyValueStore(sqliteClient);
+
+  const storeRepository = new SqliteRepository<Store>(
+    sqliteClient,
+    'stores',
     (raw) => new Store(raw as StoreProps)
   );
-  const driverRepository = new LocalStorageRepository<Driver>(
-    'rumo:drivers',
+  const driverRepository = new SqliteRepository<Driver>(
+    sqliteClient,
+    'drivers',
     (raw) => new Driver(raw as DriverProps)
   );
-  const matrixRepository = new LocalStorageRepository<DriverRouteAssignment>(
-    'rumo:matrix',
+  const matrixRepository = new SqliteRepository<DriverRouteAssignment>(
+    sqliteClient,
+    'matrix',
     (raw) => new DriverRouteAssignment(raw as DriverRouteAssignmentProps)
   );
-  const itineraryRepository = new LocalStorageRepository<DailyItinerary>(
-    'rumo:itineraries',
+  const itineraryRepository = new SqliteRepository<DailyItinerary>(
+    sqliteClient,
+    'itineraries',
     (raw) => new DailyItinerary(raw as DailyItineraryProps)
   );
-  const settingsRepository = new LocalStorageRepository<AppSettings>(
-    'rumo:settings',
+  const settingsRepository = new SqliteRepository<AppSettings>(
+    sqliteClient,
+    'settings',
     (raw) => new AppSettings(raw as AppSettingsProps)
   );
 
-  const storeController = new StoreController(eventBus, storeRepository, geocoder);
-  const driverController = new DriverController(eventBus, driverRepository, geocoder);
+  const storeController = new StoreController(
+    eventBus,
+    storeRepository,
+    geocoder,
+    stateStore
+  );
+  const driverController = new DriverController(
+    eventBus,
+    driverRepository,
+    geocoder,
+    stateStore
+  );
   const settingsController = new SettingsController(
     eventBus,
     settingsRepository,
-    geocoder
+    geocoder,
+    stateStore
   );
   const matrixController = new RouteMatrixController(
     eventBus,
@@ -85,12 +110,15 @@ function bootstrap(): void {
     optimizer,
     optimizer,
     routingProvider,
-    geocoder
+    geocoder,
+    stateStore
   );
 
   new TitlebarView('titlebar');
   new NotificationView(eventBus);
+  new OptimizeModalView(eventBus);
   new NavigationRailView('nav-rail', eventBus);
+  new HomeView('home-section', eventBus);
   new RouteMatrixView('routes-section', eventBus);
   new ItinerariesView('itineraries-section', eventBus);
   new StoresView('stores-section', eventBus);
@@ -104,4 +132,4 @@ function bootstrap(): void {
   matrixController.initialize();
 }
 
-bootstrap();
+void bootstrap();

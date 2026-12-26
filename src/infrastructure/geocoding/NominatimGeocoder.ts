@@ -1,5 +1,16 @@
-import { GeocodingResult, IGeocoder } from '../../domain/interfaces/IGeocoder';
+import {
+  GeocodingResult,
+  GeocodingSuggestion,
+  IGeocoder,
+} from '../../domain/interfaces/IGeocoder';
 import { Coordinate } from '../../domain/models/Coordinate';
+import { ArcGisAddressClient } from './ArcGisAddressClient';
+import {
+  BrazilianAddressFormatter,
+  ParsedBrazilianAddress,
+} from './BrazilianAddressFormatter';
+import { PhotonAddressClient } from './PhotonAddressClient';
+import { PostalCepClient, PostalCepInfo } from './PostalCepClient';
 
 interface NominatimAddress {
   road?: string;
@@ -24,176 +35,453 @@ interface NominatimItem {
   address?: NominatimAddress;
 }
 
-interface AwesomeCepResponse {
-  status?: number;
-  code?: string;
-  cep?: string;
-  address?: string;
-  district?: string;
-  city?: string;
-  state?: string;
-  lat?: string;
-  lng?: string;
-}
-
-interface ViaCepResponse {
-  erro?: boolean;
-  cep?: string;
-  logradouro?: string;
-  bairro?: string;
-  localidade?: string;
-  uf?: string;
-}
-
 const NOMINATIM_SEARCH_URL = 'https://nominatim.openstreetmap.org/search';
-const AWESOME_CEP_URL = 'https://cep.awesomeapi.com.br/json';
-const VIACEP_BASE_URL = 'https://viacep.com.br/ws';
-const CEP_EXTRACT_REGEX = /(?:^|\D)(\d{2}\.?\d{3}-?\d{3})(?:\D|$)/;
-const MAX_NUMBER_REFINEMENT_DISTANCE_KM = 3;
+const NOMINATIM_REVERSE_URL = 'https://nominatim.openstreetmap.org/reverse';
 
 export class NominatimGeocoder implements IGeocoder {
+  private readonly cepClient = new PostalCepClient();
+  private readonly photonClient = new PhotonAddressClient();
+  private readonly arcGisClient = new ArcGisAddressClient();
+
   public async search(
     query: string,
     streetNumber?: string
   ): Promise<GeocodingResult | null> {
     const trimmed = query.trim();
-    const cleanNumber = streetNumber?.trim() ?? '';
     if (!trimmed) return null;
 
-    const extractedCep = this.extractCepDigits(trimmed);
-    if (extractedCep) {
-      return this.searchByCep(extractedCep, cleanNumber);
+    const parsed = BrazilianAddressFormatter.parseAddress(trimmed, streetNumber);
+    if (parsed.isCepOnly) {
+      return this.resolveCepOnlyQuery(parsed);
     }
 
-    return this.searchFreeText(trimmed, cleanNumber);
+    return this.resolveAddressQuery(parsed, trimmed);
   }
 
-  private extractCepDigits(input: string): string | null {
-    const match = input.match(CEP_EXTRACT_REGEX);
-    if (!match) return null;
-    const digits = match[1].replace(/\D/g, '');
-    return digits.length === 8 ? digits : null;
+  public async suggest(query: string): Promise<GeocodingSuggestion[]> {
+    const trimmed = query.trim();
+    if (trimmed.length < 3) return [];
+
+    const cepDigits = BrazilianAddressFormatter.extractCepDigits(trimmed);
+    if (cepDigits && trimmed.replace(/[\d.\-\s]/g, '').length === 0) {
+      const cepInfo = await this.cepClient.lookup(cepDigits);
+      if (!cepInfo) return [];
+      const fullAddress = BrazilianAddressFormatter.formatFullAddress({
+        street: cepInfo.street,
+        district: cepInfo.district,
+        city: cepInfo.city,
+        state: cepInfo.state,
+        cep: cepInfo.cep,
+      });
+      return [
+        {
+          label: cepInfo.street || `CEP ${cepInfo.cep}`,
+          subtitle: [
+            cepInfo.district,
+            [cepInfo.city, cepInfo.state].filter(Boolean).join(' - '),
+            cepInfo.cep,
+          ]
+            .filter(Boolean)
+            .join(', '),
+          fullAddress,
+          coordinate: cepInfo.anchorCoordinate ?? undefined,
+        },
+      ];
+    }
+
+    const [photonSuggestions, arcGisSuggestions] = await Promise.all([
+      this.photonClient.suggest(trimmed),
+      this.arcGisClient.suggest(trimmed),
+    ]);
+
+    const merged: GeocodingSuggestion[] = [];
+    const seen = new Set<string>();
+
+    for (const item of [...photonSuggestions, ...arcGisSuggestions]) {
+      const key = BrazilianAddressFormatter.normalizeForComparison(
+        item.fullAddress
+      );
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      merged.push(item);
+      if (merged.length >= 6) break;
+    }
+
+    return merged;
   }
 
-  private async searchByCep(
-    digits: string,
-    streetNumber: string
+  public async resolveSuggestion(
+    suggestion: GeocodingSuggestion
   ): Promise<GeocodingResult | null> {
-    const formattedCep = this.formatCepMask(digits);
-    const awesome = await this.fetchAwesomeCep(digits);
+    if (suggestion.coordinate) {
+      return {
+        label: suggestion.label,
+        fullAddress: suggestion.fullAddress,
+        coordinate: suggestion.coordinate,
+      };
+    }
 
-    if (awesome) {
-      const cleanStreet = this.stripRangeSuffix(awesome.address ?? '');
-      const fullAddress = this.buildBrazilianAddress({
-        street: cleanStreet,
-        number: streetNumber,
-        district: awesome.district,
-        city: awesome.city,
-        state: awesome.state,
-        cep: formattedCep,
+    if (suggestion.magicKey) {
+      const resolved = await this.arcGisClient.resolveSuggestion(
+        suggestion.fullAddress,
+        suggestion.magicKey
+      );
+      if (resolved) {
+        const fullAddress =
+          BrazilianAddressFormatter.formatFullAddress({
+            street: resolved.street,
+            number: resolved.number,
+            district: resolved.district,
+            city: resolved.city,
+            state: resolved.state,
+            cep: resolved.cep,
+          }) || suggestion.fullAddress;
+
+        return {
+          label:
+            BrazilianAddressFormatter.formatShortLabel({
+              street: resolved.street,
+              number: resolved.number,
+              district: resolved.district,
+            }) || suggestion.label,
+          fullAddress,
+          coordinate: resolved.coordinate,
+        };
+      }
+    }
+
+    return this.search(suggestion.fullAddress);
+  }
+
+  public async reverse(coordinate: Coordinate): Promise<GeocodingResult | null> {
+    // Tier 1: Surveyed building rooftop within 65m (exact physical house number & street)
+    const [photonRooftop, arcGisMatch] = await Promise.all([
+      this.photonClient.reverseRooftop(coordinate),
+      this.arcGisClient.reverse(coordinate),
+    ]);
+
+    if (photonRooftop) {
+      let cep = photonRooftop.cep || arcGisMatch?.cep || '';
+      let district = photonRooftop.district || arcGisMatch?.district || '';
+      let city = photonRooftop.city || arcGisMatch?.city || '';
+      let state = photonRooftop.state || arcGisMatch?.state || '';
+
+      if (cep && !district) {
+        const cepInfo = await this.cepClient.lookup(cep);
+        if (cepInfo) {
+          district = district || cepInfo.district;
+          city = city || cepInfo.city;
+          state = state || cepInfo.state;
+        }
+      }
+
+      const fullAddress = BrazilianAddressFormatter.formatFullAddress({
+        street: photonRooftop.street,
+        number: photonRooftop.number,
+        district,
+        city,
+        state,
+        cep,
       });
 
-      const baseLat = Number(awesome.lat);
-      const baseLng = Number(awesome.lng);
-      const hasValidCoords =
-        Number.isFinite(baseLat) &&
-        Number.isFinite(baseLng) &&
-        (baseLat !== 0 || baseLng !== 0);
+      return {
+        label:
+          BrazilianAddressFormatter.formatShortLabel({
+            street: photonRooftop.street,
+            number: photonRooftop.number,
+            district,
+          }) || photonRooftop.street,
+        fullAddress: fullAddress || photonRooftop.street,
+        coordinate,
+      };
+    }
 
-      if (hasValidCoords) {
-        let coordinate = new Coordinate(baseLat, baseLng);
-        if (streetNumber && cleanStreet && awesome.city) {
-          coordinate = await this.tryRefineWithHouseNumber(
-            cleanStreet,
-            streetNumber,
-            awesome.city,
-            awesome.state,
-            coordinate
-          );
+    // Tier 2: Interpolated street segment + official Correios CEP enrichment
+    if (arcGisMatch) {
+      let district = arcGisMatch.district;
+      let street = arcGisMatch.street;
+
+      if (arcGisMatch.cep) {
+        const cepInfo = await this.cepClient.lookup(arcGisMatch.cep);
+        if (cepInfo) {
+          district = cepInfo.district || district;
+          // Keep ArcGIS street unless empty, or use ViaCEP canonical spelling if same street
+          if (
+            !street ||
+            (cepInfo.street &&
+              BrazilianAddressFormatter.computeStreetSimilarity(
+                street,
+                cepInfo.street
+              ) >= 0.5)
+          ) {
+            street = cepInfo.street || street;
+          }
         }
-
-        return {
-          label: this.buildShortLabel(cleanStreet, streetNumber, awesome.district),
-          fullAddress,
-          coordinate,
-        };
       }
+
+      const fullAddress = BrazilianAddressFormatter.formatFullAddress({
+        street,
+        number: arcGisMatch.number,
+        district,
+        city: arcGisMatch.city,
+        state: arcGisMatch.state,
+        cep: arcGisMatch.cep,
+      });
+
+      return {
+        label:
+          BrazilianAddressFormatter.formatShortLabel({
+            street,
+            number: arcGisMatch.number,
+            district,
+          }) || street,
+        fullAddress: fullAddress || street,
+        coordinate,
+      };
     }
 
-    return this.searchViaCepFallback(digits, streetNumber);
+    return this.reverseWithNominatim(coordinate);
   }
 
-  private async tryRefineWithHouseNumber(
-    street: string,
-    streetNumber: string,
-    city: string,
-    state: string | undefined,
-    baseCoordinate: Coordinate
-  ): Promise<Coordinate> {
-    try {
-      const refined = await this.queryNominatim(
-        `${street}, ${streetNumber}, ${city} - ${state ?? ''}, Brasil`
-      );
-      if (
-        refined &&
-        baseCoordinate.distanceKmTo(refined.coordinate) <= MAX_NUMBER_REFINEMENT_DISTANCE_KM
-      ) {
-        return refined.coordinate;
-      }
-    } catch {
-      return baseCoordinate;
-    }
-    return baseCoordinate;
-  }
-
-  private async searchViaCepFallback(
-    digits: string,
-    streetNumber: string
+  private async resolveCepOnlyQuery(
+    parsed: ParsedBrazilianAddress
   ): Promise<GeocodingResult | null> {
-    const formattedCep = this.formatCepMask(digits);
-    const viaCep = await this.fetchViaCep(digits);
-    if (!viaCep) {
-      return this.searchFreeText(`${formattedCep}, Brasil`, streetNumber);
+    const cepInfo = await this.cepClient.lookup(parsed.cepDigits);
+    if (!cepInfo) {
+      return this.searchWithNominatimFreeText(
+        `${parsed.cep}, Brasil`,
+        parsed.number
+      );
     }
 
-    const cleanStreet = this.stripRangeSuffix(viaCep.logradouro ?? '');
-    const fullAddress = this.buildBrazilianAddress({
-      street: cleanStreet,
-      number: streetNumber,
-      district: viaCep.bairro,
-      city: viaCep.localidade,
-      state: viaCep.uf,
-      cep: formattedCep,
-    });
-    const shortLabel = this.buildShortLabel(cleanStreet, streetNumber, viaCep.bairro);
+    const enriched: ParsedBrazilianAddress = {
+      street: cepInfo.street,
+      number: parsed.number,
+      primaryNumber: parsed.primaryNumber,
+      district: cepInfo.district,
+      city: cepInfo.city,
+      state: cepInfo.state,
+      cep: cepInfo.cep,
+      cepDigits: parsed.cepDigits,
+      isCepOnly: false,
+    };
 
-    const queries = [
-      cleanStreet && viaCep.localidade
-        ? `${cleanStreet}${streetNumber ? `, ${streetNumber}` : ''}, ${viaCep.localidade} - ${viaCep.uf ?? ''}, Brasil`
-        : '',
-      viaCep.bairro && viaCep.localidade
-        ? `${viaCep.bairro}, ${viaCep.localidade} - ${viaCep.uf ?? ''}, Brasil`
-        : '',
-      viaCep.localidade
-        ? `${viaCep.localidade} - ${viaCep.uf ?? ''}, Brasil`
-        : '',
-    ].filter(Boolean);
+    const fullAddress = BrazilianAddressFormatter.formatFullAddress(enriched);
+    const label =
+      BrazilianAddressFormatter.formatShortLabel(enriched) ||
+      cepInfo.district ||
+      cepInfo.city;
 
-    for (const candidateQuery of queries) {
-      const found = await this.queryNominatim(candidateQuery);
-      if (found) {
-        return {
-          label: shortLabel || found.shortLabel,
-          fullAddress,
-          coordinate: found.coordinate,
-        };
-      }
+    const coordinate = await this.resolveBestCoordinate(
+      enriched,
+      cepInfo.anchorCoordinate
+    );
+
+    if (coordinate) {
+      return { label, fullAddress, coordinate };
     }
 
     return null;
   }
 
-  private async searchFreeText(
+  private async resolveAddressQuery(
+    parsed: ParsedBrazilianAddress,
+    rawQuery: string
+  ): Promise<GeocodingResult | null> {
+    let cepInfo: PostalCepInfo | null = null;
+    if (parsed.cepDigits) {
+      cepInfo = await this.cepClient.lookup(parsed.cepDigits);
+    }
+
+    // Check if the user edited the street to something unrelated to the CEP in the form:
+    // If so, ignore the stale CEP instead of letting it pull the pin to the old neighborhood!
+    const cepMatchesTypedStreet =
+      !parsed.street ||
+      !cepInfo?.street ||
+      BrazilianAddressFormatter.computeStreetSimilarity(
+        parsed.street,
+        cepInfo.street
+      ) >= 0.45;
+
+    const validCep = cepMatchesTypedStreet ? parsed.cep || cepInfo?.cep || '' : '';
+    const validCepDigits = cepMatchesTypedStreet ? parsed.cepDigits : '';
+    const validAnchor = cepMatchesTypedStreet
+      ? cepInfo?.anchorCoordinate ?? null
+      : null;
+
+    const enriched: ParsedBrazilianAddress = {
+      street: parsed.street || cepInfo?.street || '',
+      number: parsed.number,
+      primaryNumber: parsed.primaryNumber,
+      district:
+        parsed.district || (cepMatchesTypedStreet ? cepInfo?.district ?? '' : ''),
+      city: parsed.city || cepInfo?.city || '',
+      state: parsed.state || cepInfo?.state || '',
+      cep: validCep,
+      cepDigits: validCepDigits,
+      isCepOnly: false,
+    };
+
+    // Run Tier 1 (Surveyed OSM/Photon Rooftop) and Tier 2 (Corridor-Biased ArcGIS) in parallel for fast response
+    const [photonResult, initialArcGisMatch] = await Promise.all([
+      this.photonClient.searchRooftopAndRoadAnchor(enriched),
+      this.arcGisClient.geocode(enriched, validAnchor),
+    ]);
+
+    if (photonResult.rooftopCoordinate) {
+      const street = enriched.street || photonResult.street;
+      const number = enriched.number || photonResult.number;
+      const district = enriched.district || photonResult.district;
+      const city = enriched.city || photonResult.city;
+      const state = enriched.state || photonResult.state;
+      const cep = enriched.cep || photonResult.cep;
+
+      const fullAddress =
+        BrazilianAddressFormatter.formatFullAddress({
+          street,
+          number,
+          district,
+          city,
+          state,
+          cep,
+        }) || rawQuery;
+
+      const label =
+        BrazilianAddressFormatter.formatShortLabel({
+          street,
+          number,
+          district,
+        }) || street;
+
+      return {
+        label,
+        fullAddress,
+        coordinate: photonResult.rooftopCoordinate,
+      };
+    }
+
+    // Re-evaluate ArcGIS with road geometry corridor anchor only if initial match was an outlier > 3.2 km from road
+    let arcGisMatch = initialArcGisMatch;
+    if (
+      photonResult.roadAnchorCoordinate &&
+      arcGisMatch &&
+      photonResult.roadAnchorCoordinate.distanceKmTo(arcGisMatch.coordinate) > 3.2
+    ) {
+      arcGisMatch =
+        (await this.arcGisClient.geocode(
+          enriched,
+          photonResult.roadAnchorCoordinate
+        )) ?? arcGisMatch;
+    }
+
+    if (arcGisMatch) {
+      const street = enriched.street || arcGisMatch.street;
+      const number = enriched.number || arcGisMatch.number;
+      const district = enriched.district || arcGisMatch.district;
+      const city = enriched.city || arcGisMatch.city;
+      const state = enriched.state || arcGisMatch.state;
+      const cep = enriched.cep || arcGisMatch.cep;
+
+      const fullAddress =
+        BrazilianAddressFormatter.formatFullAddress({
+          street,
+          number,
+          district,
+          city,
+          state,
+          cep,
+        }) || rawQuery;
+
+      const label =
+        BrazilianAddressFormatter.formatShortLabel({
+          street,
+          number,
+          district,
+        }) || street;
+
+      return {
+        label,
+        fullAddress,
+        coordinate: arcGisMatch.coordinate,
+      };
+    }
+
+    // Tier 3: Road anchor or Enriched OSM Nominatim
+    const fallbackCoord =
+      photonResult.roadAnchorCoordinate ??
+      (await this.resolveNominatimCoordinate(enriched)) ??
+      validAnchor;
+
+    if (fallbackCoord) {
+      const fullAddress =
+        BrazilianAddressFormatter.formatFullAddress(enriched) || rawQuery;
+      const label =
+        BrazilianAddressFormatter.formatShortLabel(enriched) ||
+        enriched.street ||
+        rawQuery;
+      return {
+        label,
+        fullAddress,
+        coordinate: fallbackCoord,
+      };
+    }
+
+    return this.searchWithNominatimFreeText(rawQuery, enriched.number);
+  }
+
+  private async resolveBestCoordinate(
+    parts: ParsedBrazilianAddress,
+    cepAnchor: Coordinate | null
+  ): Promise<Coordinate | null> {
+    const [photonResult, arcGisMatch] = await Promise.all([
+      this.photonClient.searchRooftopAndRoadAnchor(parts),
+      this.arcGisClient.geocode(parts, cepAnchor),
+    ]);
+    if (photonResult.rooftopCoordinate) {
+      return photonResult.rooftopCoordinate;
+    }
+    if (arcGisMatch) {
+      return arcGisMatch.coordinate;
+    }
+
+    return (
+      photonResult.roadAnchorCoordinate ??
+      (await this.resolveNominatimCoordinate(parts)) ??
+      cepAnchor
+    );
+  }
+
+  private async resolveNominatimCoordinate(
+    parts: ParsedBrazilianAddress
+  ): Promise<Coordinate | null> {
+    const queries = [
+      parts.street && parts.city
+        ? [
+            parts.street,
+            parts.primaryNumber || parts.number,
+            parts.district,
+            `${parts.city}${parts.state ? ` - ${parts.state}` : ''}`,
+            'Brasil',
+          ]
+            .filter(Boolean)
+            .join(', ')
+        : '',
+      parts.street && parts.city
+        ? `${parts.street}, ${parts.city}${parts.state ? ` - ${parts.state}` : ''}, Brasil`
+        : '',
+      parts.district && parts.city
+        ? `${parts.district}, ${parts.city}${parts.state ? ` - ${parts.state}` : ''}, Brasil`
+        : '',
+    ].filter(Boolean);
+
+    for (const candidate of queries) {
+      const found = await this.queryNominatim(candidate);
+      if (found) return found.coordinate;
+    }
+    return null;
+  }
+
+  private async searchWithNominatimFreeText(
     query: string,
     streetNumber: string
   ): Promise<GeocodingResult | null> {
@@ -220,7 +508,7 @@ export class NominatimGeocoder implements IGeocoder {
     const state = this.extractStateUf(addr);
     const cep = addr?.postcode;
 
-    const fullAddress = this.buildBrazilianAddress({
+    const fullAddress = BrazilianAddressFormatter.formatFullAddress({
       street,
       number: resolvedNumber,
       district,
@@ -230,15 +518,87 @@ export class NominatimGeocoder implements IGeocoder {
     });
 
     return {
-      label: this.buildShortLabel(street, resolvedNumber, district) || found.shortLabel,
+      label:
+        BrazilianAddressFormatter.formatShortLabel({
+          street,
+          number: resolvedNumber,
+          district,
+        }) || found.shortLabel,
       fullAddress: fullAddress || found.item.display_name,
       coordinate: found.coordinate,
     };
   }
 
+  private async reverseWithNominatim(
+    coordinate: Coordinate
+  ): Promise<GeocodingResult | null> {
+    const params = new URLSearchParams({
+      lat: String(coordinate.lat),
+      lon: String(coordinate.lng),
+      format: 'json',
+      addressdetails: '1',
+      zoom: '18',
+    });
+
+    try {
+      const response = await fetch(
+        `${NOMINATIM_REVERSE_URL}?${params.toString()}`,
+        {
+          headers: {
+            Accept: 'application/json',
+            'Accept-Language': 'pt-BR,pt;q=0.9',
+          },
+        }
+      );
+      if (!response.ok) return null;
+
+      const item = (await response.json()) as NominatimItem;
+      if (!item || !item.display_name) return null;
+
+      const addr = item.address;
+      const street =
+        addr?.road ??
+        addr?.pedestrian ??
+        item.display_name.split(',')[0]?.trim() ??
+        '';
+      const number = addr?.house_number ?? '';
+      const district = addr?.suburb ?? addr?.neighbourhood ?? addr?.quarter;
+      const city =
+        addr?.city ?? addr?.town ?? addr?.municipality ?? addr?.village;
+      const state = this.extractStateUf(addr);
+      const cep = addr?.postcode;
+
+      const fullAddress = BrazilianAddressFormatter.formatFullAddress({
+        street,
+        number,
+        district,
+        city,
+        state,
+        cep,
+      });
+
+      return {
+        label:
+          BrazilianAddressFormatter.formatShortLabel({
+            street,
+            number,
+            district,
+          }) || street,
+        fullAddress: fullAddress || item.display_name,
+        coordinate,
+      };
+    } catch {
+      return null;
+    }
+  }
+
   private async queryNominatim(
     query: string
-  ): Promise<{ item: NominatimItem; shortLabel: string; coordinate: Coordinate } | null> {
+  ): Promise<{
+    item: NominatimItem;
+    shortLabel: string;
+    coordinate: Coordinate;
+  } | null> {
     const params = new URLSearchParams({
       q: query,
       format: 'json',
@@ -247,94 +607,40 @@ export class NominatimGeocoder implements IGeocoder {
       countrycodes: 'br',
     });
 
-    const response = await fetch(`${NOMINATIM_SEARCH_URL}?${params.toString()}`, {
-      headers: { Accept: 'application/json' },
-    });
+    try {
+      const response = await fetch(
+        `${NOMINATIM_SEARCH_URL}?${params.toString()}`,
+        {
+          headers: {
+            Accept: 'application/json',
+            'Accept-Language': 'pt-BR,pt;q=0.9',
+          },
+        }
+      );
 
-    if (!response.ok) {
-      throw new Error(`Geocoding error (${response.status})`);
+      if (!response.ok) return null;
+
+      const results = (await response.json()) as NominatimItem[];
+      const match = results[0];
+      if (!match) return null;
+
+      return {
+        item: match,
+        shortLabel: match.display_name
+          .split(',')
+          .slice(0, 2)
+          .map((part) => part.trim())
+          .join(', '),
+        coordinate: new Coordinate(Number(match.lat), Number(match.lon)),
+      };
+    } catch {
+      return null;
     }
-
-    const results = (await response.json()) as NominatimItem[];
-    const match = results[0];
-    if (!match) return null;
-
-    return {
-      item: match,
-      shortLabel: match.display_name
-        .split(',')
-        .slice(0, 2)
-        .map((p) => p.trim())
-        .join(', '),
-      coordinate: new Coordinate(Number(match.lat), Number(match.lon)),
-    };
   }
 
   private extractStateUf(addr?: NominatimAddress): string | undefined {
     const iso = addr?.['ISO3166-2-lvl4'];
     if (iso?.startsWith('BR-')) return iso.slice(3);
-    return addr?.state;
-  }
-
-  private buildBrazilianAddress(parts: {
-    street?: string;
-    number?: string;
-    district?: string;
-    city?: string;
-    state?: string;
-    cep?: string;
-  }): string {
-    const streetWithNumber = [parts.street?.trim(), parts.number?.trim()]
-      .filter(Boolean)
-      .join(', ');
-
-    const cityState = [parts.city?.trim(), parts.state?.trim()]
-      .filter(Boolean)
-      .join(' - ');
-
-    const locationTail = [parts.district?.trim(), cityState, parts.cep?.trim()]
-      .filter(Boolean)
-      .join(', ');
-
-    return [streetWithNumber, locationTail].filter(Boolean).join(' - ');
-  }
-
-  private buildShortLabel(
-    street?: string,
-    number?: string,
-    district?: string
-  ): string {
-    const head = [street?.trim(), number?.trim()].filter(Boolean).join(', ');
-    return [head, district?.trim()].filter(Boolean).join(' - ');
-  }
-
-  private async fetchAwesomeCep(digits: string): Promise<AwesomeCepResponse | null> {
-    try {
-      const response = await fetch(`${AWESOME_CEP_URL}/${digits}`);
-      if (!response.ok) return null;
-      const data = (await response.json()) as AwesomeCepResponse;
-      return data.status === 404 || data.code === 'not_found' ? null : data;
-    } catch {
-      return null;
-    }
-  }
-
-  private async fetchViaCep(digits: string): Promise<ViaCepResponse | null> {
-    try {
-      const response = await fetch(`${VIACEP_BASE_URL}/${digits}/json/`);
-      if (!response.ok) return null;
-      const data = (await response.json()) as ViaCepResponse;
-      return data.erro ? null : data;
-    } catch {
-      return null;
-    }
-  }
-
-  private stripRangeSuffix(street: string): string {
-    return street.split(' - ')[0].trim();
-  }
-
-  private formatCepMask(digits: string): string {
-    return `${digits.slice(0, 5)}-${digits.slice(5)}`;
+    return BrazilianAddressFormatter.toStateUf(addr?.state);
   }
 }

@@ -7,7 +7,7 @@ import { Waypoint } from '../domain/models/Waypoint';
 
 const DEFAULT_CENTER: [number, number] = [-46.6333, -23.5505];
 const DEFAULT_ZOOM = 11;
-const SINGLE_PIN_ZOOM = 16;
+const SINGLE_PIN_ZOOM = 17;
 const ROUTE_SOURCE_ID = 'truck-route-source';
 const ROUTE_CASING_LAYER_ID = 'truck-route-casing';
 const ROUTE_LINE_LAYER_ID = 'truck-route-line';
@@ -51,6 +51,8 @@ export class MapView {
   private alertMarkers: Marker[] = [];
   private currentWaypoints: ReadonlyArray<Waypoint> = [];
   private isStyleLoaded = false;
+  private suppressNextSinglePinFly = false;
+  private hasUserInteracted = false;
   private pendingRoute: RoutePlan | null = null;
   private currentRoute: RoutePlan | null = null;
   private layers: MapLayerOptions = {
@@ -58,6 +60,7 @@ export class MapView {
     showTraffic: true,
     showTrafficLights: true,
     showAlerts: true,
+    showSchedule: true,
   };
   private flowAnimationId: number | null = null;
   private flowStep = 0;
@@ -74,11 +77,20 @@ export class MapView {
 
   public resize(): void {
     this.map.resize();
-    if (this.currentWaypoints.length === 1) {
+    if (this.hasUserInteracted) return;
+
+    if (this.currentRoute) {
+      this.fitRouteBounds(this.currentRoute, 0);
+    } else if (this.currentWaypoints.length === 1) {
       this.map.jumpTo({
         center: this.currentWaypoints[0].coordinate.toLngLat(),
         zoom: SINGLE_PIN_ZOOM,
       });
+    } else if (this.currentWaypoints.length > 1) {
+      this.fitBoundsToCoordinates(
+        this.currentWaypoints.map((wp) => wp.coordinate.toLngLat()),
+        0
+      );
     }
   }
 
@@ -107,8 +119,21 @@ export class MapView {
       }
     });
 
+    this.map.on('dragstart', (event) => {
+      if (event.originalEvent) {
+        this.hasUserInteracted = true;
+      }
+    });
+
+    this.map.on('zoomstart', (event) => {
+      if (event.originalEvent) {
+        this.hasUserInteracted = true;
+      }
+    });
+
     this.map.on('click', (event) => {
       const coordinate = new Coordinate(event.lngLat.lat, event.lngLat.lng);
+      this.suppressNextSinglePinFly = true;
       this.eventBus.emit('map:clicked', { coordinate });
     });
   }
@@ -117,13 +142,23 @@ export class MapView {
     this.eventBus.on('waypoints:changed', ({ waypoints }) => {
       this.currentWaypoints = waypoints;
       this.renderMarkers(waypoints);
-      if (waypoints.length === 1) {
+      const shouldFly = !this.suppressNextSinglePinFly;
+      this.suppressNextSinglePinFly = false;
+      if (shouldFly) {
+        this.hasUserInteracted = false;
+      }
+      if (waypoints.length === 1 && shouldFly) {
         this.map.resize();
         this.map.flyTo({
           center: waypoints[0].coordinate.toLngLat(),
           zoom: SINGLE_PIN_ZOOM,
           duration: 450,
         });
+      } else if (waypoints.length > 1 && shouldFly) {
+        this.map.resize();
+        this.fitBoundsToCoordinates(
+          waypoints.map((wp) => wp.coordinate.toLngLat())
+        );
       }
     });
 
@@ -351,7 +386,13 @@ export class MapView {
     this.markers.forEach((marker) => marker.remove());
     this.markers = waypoints.map((waypoint, index) => {
       const element = this.createMarkerElement(waypoint, index);
-      return new maplibregl.Marker({ element })
+      const isDraggable = waypoint.id === 'store-preview';
+      if (isDraggable) {
+        element.classList.add('is-draggable-pin');
+        element.title = 'Arraste para ajustar o endereço exato';
+      }
+
+      const marker = new maplibregl.Marker({ element, draggable: isDraggable })
         .setLngLat(waypoint.coordinate.toLngLat())
         .setPopup(
           new maplibregl.Popup({ offset: 20, maxWidth: '260px' }).setHTML(
@@ -359,6 +400,22 @@ export class MapView {
           )
         )
         .addTo(this.map);
+
+      if (isDraggable) {
+        marker.on('dragstart', () => {
+          element.classList.add('is-pin-dragging');
+        });
+        marker.on('dragend', () => {
+          element.classList.remove('is-pin-dragging');
+          const lngLat = marker.getLngLat();
+          this.suppressNextSinglePinFly = true;
+          this.eventBus.emit('map:clicked', {
+            coordinate: new Coordinate(lngLat.lat, lngLat.lng),
+          });
+        });
+      }
+
+      return marker;
     });
   }
 
@@ -429,6 +486,7 @@ export class MapView {
         ];
 
     this.currentRoute = routePlan;
+    this.hasUserInteracted = false;
     source.setData({ type: 'FeatureCollection', features });
 
     const lightsSource = this.map.getSource(TRAFFIC_LIGHTS_SOURCE_ID) as GeoJSONSource | undefined;
@@ -445,7 +503,16 @@ export class MapView {
     });
 
     this.applyLayerOptions();
-    this.fitBoundsToCoordinates(routePlan.geometry.map((c) => c.toLngLat()));
+    this.map.resize();
+    this.fitRouteBounds(routePlan, 450);
+  }
+
+  private fitRouteBounds(routePlan: RoutePlan, duration = 450): void {
+    const coords: Array<[number, number]> = [
+      ...routePlan.geometry.map((c) => c.toLngLat()),
+      ...routePlan.orderedWaypoints.map((wp) => wp.coordinate.toLngLat()),
+    ];
+    this.fitBoundsToCoordinates(coords, duration);
   }
 
   private renderAlertMarkers(routePlan: RoutePlan): void {
@@ -480,7 +547,10 @@ export class MapView {
     lightsSource?.setData(this.createEmptyFeatureCollection());
   }
 
-  private fitBoundsToCoordinates(coordinates: Array<[number, number]>): void {
+  private fitBoundsToCoordinates(
+    coordinates: Array<[number, number]>,
+    duration = 450
+  ): void {
     if (coordinates.length === 0) return;
 
     const bounds = coordinates.reduce(
@@ -489,9 +559,9 @@ export class MapView {
     );
 
     this.map.fitBounds(bounds, {
-      padding: { top: 48, bottom: 110, left: 48, right: 48 },
+      padding: { top: 44, bottom: 44, left: 48, right: 54 },
       maxZoom: 14,
-      duration: 500,
+      duration,
     });
   }
 

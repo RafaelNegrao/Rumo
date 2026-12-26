@@ -1,5 +1,7 @@
 export interface FleetDriverInput {
   rowId: string;
+  driverId?: string | null;
+  driverName?: string | null;
   truckWeightTons: number;
   origin: { label: string; lat: number; lng: number } | null;
   currentItemIds: string[];
@@ -14,6 +16,8 @@ export interface FleetDeliveryItemInput {
   lng: number;
   receivingStartTime: string | null;
   weightKg: number;
+  habitualDriverId?: string | null;
+  habitualDriverName?: string | null;
 }
 
 export interface FleetRowAssignment {

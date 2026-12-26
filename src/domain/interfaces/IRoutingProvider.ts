@@ -26,9 +26,26 @@ export interface RoutingResult {
   heavyManeuvers: number;
 }
 
+export interface PairwiseMatrix {
+  readonly size: number;
+  readonly distancesKm: ReadonlyArray<ReadonlyArray<number>>;
+  readonly durationsMinutes: ReadonlyArray<ReadonlyArray<number>>;
+}
+
+export interface RouteCalculationOptions {
+  departureMinutes?: number;
+  unloadingMinutesPerStore?: number;
+}
+
 export interface IRoutingProvider {
   calculateRoute(
     waypoints: ReadonlyArray<Waypoint>,
-    truckProfile: TruckProfile
+    truckProfile: TruckProfile,
+    options?: RouteCalculationOptions
   ): Promise<RoutingResult>;
+
+  calculatePairwiseMatrix(
+    waypoints: ReadonlyArray<Waypoint>,
+    truckProfile: TruckProfile
+  ): Promise<PairwiseMatrix>;
 }
