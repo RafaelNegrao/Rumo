@@ -8176,7 +8176,8 @@ body.is-chip-dragging {
 }
 
 .routes-board-scroll.is-matrix-grid {
-  --matrix-driver-col: 292px;
+  --matrix-driver-col: 536px;
+  --matrix-info-col: 214px;
   --matrix-stop-col: 168px;
   display: flex;
   flex-direction: column;
@@ -8234,6 +8235,15 @@ body.is-chip-dragging {
   align-items: center;
 }
 
+.matrix-grid-head-info {
+  width: var(--matrix-info-col);
+  flex: 0 0 var(--matrix-info-col);
+  padding: 9px 12px;
+  display: flex;
+  align-items: center;
+  border-left: 1px solid var(--border);
+}
+
 .matrix-grid-head-stops {
   display: flex;
   align-items: stretch;
@@ -8255,7 +8265,10 @@ body.is-chip-dragging {
 
 .routes-board-scroll.is-matrix-grid .route-row-block {
   width: max-content;
-  min-width: 100%;
+  min-width: max(
+    100%,
+    calc(var(--matrix-driver-col) + var(--matrix-stop-count, 6) * var(--matrix-stop-col))
+  );
   margin: 0;
   border-radius: 0;
   border: 0;
@@ -8263,6 +8276,10 @@ body.is-chip-dragging {
   box-shadow: none;
   background: var(--surface);
   overflow: visible;
+}
+
+.routes-board-scroll.is-matrix-grid .route-row-block::before {
+  display: none;
 }
 
 .routes-board-scroll.is-matrix-grid .route-row {
@@ -8446,7 +8463,7 @@ body.is-chip-dragging {
 
 /* Matrix Driver Cell — Style 04 (Badge % de Carga + Hover Clean) */
 .routes-board-scroll.is-matrix-grid {
-  --matrix-driver-col: 350px;
+  --matrix-driver-col: 536px;
 }
 
 .routes-board-scroll.is-matrix-grid .route-row-driver {
@@ -8576,7 +8593,9 @@ body.is-chip-dragging {
 
 .routes-board-scroll.is-matrix-grid .route-row:hover .row-actions-group,
 .routes-board-scroll.is-matrix-grid .route-row.is-thinking .row-actions-group,
-.routes-board-scroll.is-matrix-grid .route-row.is-active .row-actions-group {
+.routes-board-scroll.is-matrix-grid .route-row.is-active .row-actions-group,
+.routes-board-scroll.is-matrix-grid .route-row-block.is-expanded .row-actions-group,
+.routes-board-scroll.is-matrix-grid .row-actions-group:has(.is-open) {
   opacity: 1;
   pointer-events: auto;
   transform: translateY(-50%) translateX(0);
@@ -8668,38 +8687,66 @@ body.is-chip-dragging {
 
 .routes-board-scroll.is-matrix-grid .route-row-block.is-active,
 .routes-board-scroll.is-matrix-grid .route-row-block.is-active .route-row,
-.routes-board-scroll.is-matrix-grid .route-row-block.is-expanded .route-row {
-  background: #e6f4ec;
-}
-
-.routes-board-scroll.is-matrix-grid .route-row-block.is-expanded {
-  background: #e6f4ec;
-  border-top: 1px solid #b7dec8;
-  border-bottom: 1px solid #b7dec8;
-}
-
+.routes-board-scroll.is-matrix-grid .route-row-block.is-active .route-row-driver,
+.routes-board-scroll.is-matrix-grid .route-row-block.is-active .matrix-row-index-cell,
+.routes-board-scroll.is-matrix-grid .route-row-block.is-active .matrix-info-col,
+.routes-board-scroll.is-matrix-grid .route-row-block.is-expanded,
 .routes-board-scroll.is-matrix-grid .route-row-block.is-expanded .route-row,
 .routes-board-scroll.is-matrix-grid .route-row-block.is-expanded .route-row-driver,
 .routes-board-scroll.is-matrix-grid .route-row-block.is-expanded .route-row.is-active .route-row-driver,
+.routes-board-scroll.is-matrix-grid .route-row-block.is-expanded .matrix-row-index-cell,
+.routes-board-scroll.is-matrix-grid .route-row-block.is-expanded .matrix-info-col,
 .routes-board-scroll.is-matrix-grid .route-row-block.is-expanded .drawer-collapse-wrap,
 .routes-board-scroll.is-matrix-grid .route-row-block.is-expanded .row-comparison-drawer {
-  background: #e6f4ec;
+  background: #cfe7d7;
 }
 
+.routes-board-scroll.is-matrix-grid .route-row-block.is-active,
+.routes-board-scroll.is-matrix-grid .route-row-block.is-expanded {
+  border-top: 1px solid #9fcbb0;
+  border-bottom: 1px solid #9fcbb0;
+}
+
+.routes-board-scroll.is-matrix-grid .route-row-block.is-active .row-actions-group,
 .routes-board-scroll.is-matrix-grid .route-row-block.is-expanded .row-actions-group {
-  background: rgba(230, 244, 236, 0.96);
+  background: #cfe7d7;
 }
 
 .routes-board-scroll.is-matrix-grid .route-row-block.is-expanded .drawer-collapse-wrap.is-open {
-  border-top: 1px solid rgba(16, 185, 129, 0.22);
+  border-top: 1px solid #a8d2b7;
+}
+
+.routes-board-shell {
+  container-type: inline-size;
+}
+
+.routes-board-scroll.is-matrix-grid .route-row-block.is-active .route-row-driver,
+.routes-board-scroll.is-matrix-grid .route-row-block.is-expanded .route-row-driver {
+  box-shadow:
+    inset 4px 0 0 var(--primary),
+    2px 0 6px rgba(15, 23, 42, 0.04);
+}
+
+.routes-board-scroll.is-matrix-grid .drawer-collapse-wrap {
+  position: sticky;
+  left: 0;
+  z-index: 4;
+  width: var(--matrix-client-w, 100%);
+  max-width: var(--matrix-client-w, 100%);
+  border-right: 0;
+  box-sizing: border-box;
+}
+
+.routes-board-scroll.is-matrix-grid .route-row-block.is-expanded .drawer-collapse-wrap.is-open {
+  box-shadow: inset 4px 0 0 var(--primary);
 }
 
 .routes-board-scroll.is-matrix-grid .row-comparison-drawer {
-  position: sticky;
-  left: 0;
+  position: static;
   width: 100%;
-  max-width: calc(100vw - 80px);
-  padding: 12px 18px 16px 18px;
+  max-width: 100%;
+  padding: 12px 18px 16px 20px;
+  box-sizing: border-box;
 }
 
 .routes-board-scroll.is-matrix-grid .trial-option-card {
@@ -8911,6 +8958,7 @@ textarea {
     flex-direction: column;
     gap: 14px;
   }
+
   .settings-tabs-nav {
     width: 100%;
     flex: none;
@@ -8918,6 +8966,7 @@ textarea {
     overflow-x: auto;
     position: static;
   }
+
   .settings-tab-btn {
     width: auto;
     white-space: nowrap;
@@ -9215,10 +9264,14 @@ textarea {
 }
 
 @keyframes ai-chat-bounce {
-  0%, 80%, 100% {
+
+  0%,
+  80%,
+  100% {
     opacity: 0.35;
     transform: translateY(0);
   }
+
   40% {
     opacity: 1;
     transform: translateY(-3px);
@@ -9337,13 +9390,11 @@ textarea {
   width: 100%;
   height: 6px;
   border-radius: 999px;
-  background: linear-gradient(
-    to right,
-    var(--primary) 0%,
-    var(--primary) var(--slider-pct, 50%),
-    #e2e8f0 var(--slider-pct, 50%),
-    #e2e8f0 100%
-  );
+  background: linear-gradient(to right,
+      var(--primary) 0%,
+      var(--primary) var(--slider-pct, 50%),
+      #e2e8f0 var(--slider-pct, 50%),
+      #e2e8f0 100%);
   outline: none;
   cursor: pointer;
   margin: 4px 0 2px;
@@ -9432,11 +9483,13 @@ textarea {
 }
 
 @keyframes rumoEqBounce {
+
   0%,
   100% {
     transform: scaleY(0.32);
     opacity: 0.65;
   }
+
   50% {
     transform: scaleY(1);
     opacity: 1;
@@ -9479,7 +9532,7 @@ textarea {
   animation: rumoSlotOutUp 170ms cubic-bezier(0.4, 0, 1, 1) forwards;
 }
 
-.store-chip.is-slot-rolling > :not(.chip-slot-outgoing) {
+.store-chip.is-slot-rolling> :not(.chip-slot-outgoing) {
   animation: rumoSlotInUp 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
@@ -9493,6 +9546,7 @@ textarea {
     opacity: 1;
     filter: blur(0);
   }
+
   100% {
     transform: translateY(-115%);
     opacity: 0;
@@ -9506,11 +9560,13 @@ textarea {
     opacity: 0;
     filter: blur(1.5px);
   }
+
   72% {
     transform: translateY(-2px);
     opacity: 1;
     filter: blur(0);
   }
+
   100% {
     transform: translateY(0);
     opacity: 1;
@@ -9522,6 +9578,7 @@ textarea {
   0% {
     background-color: rgba(16, 185, 129, 0.14);
   }
+
   100% {
     background-color: transparent;
   }
@@ -9532,6 +9589,7 @@ textarea {
     opacity: 0;
     transform: translateY(10px);
   }
+
   100% {
     opacity: 1;
     transform: translateY(0);
@@ -9676,4 +9734,138 @@ body.is-dragging-from-map * {
 
 .optimize-criteria-card .optimize-toggle-row {
   background: var(--surface);
+}
+
+
+/* ============================================================
+   Style #039 — Dedicated Info Column (L04 + T09 Mono Técnico)
+   ============================================================ */
+
+.routes-board-scroll.is-matrix-grid .route-row-driver {
+  padding: 0;
+  align-items: stretch;
+}
+
+.routes-board-scroll.is-matrix-grid .driver-column-body {
+  padding: 8px 10px 8px 12px;
+  justify-content: center;
+}
+
+.matrix-info-col {
+  position: relative;
+  width: var(--matrix-info-col, 214px);
+  flex: 0 0 var(--matrix-info-col, 214px);
+  padding: 8px 11px;
+  border-left: 1px solid var(--border);
+  background: #ffffff;
+  color: #020617;
+  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+}
+
+.routes-board-scroll.is-matrix-grid .route-row.is-active .matrix-info-col,
+.routes-board-scroll.is-matrix-grid .route-row-block.is-expanded .matrix-info-col {
+  background: #cfe7d7;
+}
+
+.matrix-info-col.is-cards-info {
+  width: 100%;
+  flex: none;
+  border-left: 0;
+  border-top: 1px solid var(--border);
+  padding: 7px 2px 2px;
+  margin-top: 6px;
+  background: transparent;
+}
+
+.matrix-info-grid {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px 10px;
+}
+
+.matrix-info-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-size: 0.71rem;
+  font-weight: 600;
+  color: #0f172a;
+  line-height: 1.2;
+}
+
+.matrix-info-item.is-high {
+  color: #b45309;
+}
+
+.matrix-info-item.is-overloaded {
+  color: #dc2626;
+}
+
+.matrix-info-ico {
+  width: 11px;
+  height: 11px;
+  flex-shrink: 0;
+  color: #64748b;
+}
+
+.matrix-info-val {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.matrix-info-col.is-ai-active::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(105deg,
+      transparent 26%,
+      rgba(16, 185, 129, 0.14) 50%,
+      transparent 74%);
+  transform: translateX(-115%);
+  animation: rumoInfoSheen 1.45s ease-in-out infinite;
+  pointer-events: none;
+}
+
+.matrix-info-col.is-ai-active .matrix-info-val {
+  color: #047857;
+}
+
+.matrix-info-col.is-ai-active .matrix-info-ico {
+  color: #10b981;
+}
+
+@keyframes rumoInfoSheen {
+  0% {
+    transform: translateX(-115%);
+  }
+
+  100% {
+    transform: translateX(115%);
+  }
+}
+
+
+/* ============================================================
+   Compact Single-Driver Optimization Popover
+   ============================================================ */
+
+.row-ai-btn.is-open {
+  background: var(--primary) !important;
+  border-color: var(--primary) !important;
+  color: #ffffff !important;
+}
+
+.optimize-popover.is-row-optimize-popover {
+  width: 332px;
+}
+
+.optimize-popover-footer.is-single-action {
+  grid-template-columns: 1fr;
 }

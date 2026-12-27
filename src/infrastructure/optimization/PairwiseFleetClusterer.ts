@@ -5,6 +5,7 @@ import {
   FleetRowAssignment,
 } from '../../domain/interfaces/IFleetOptimizer';
 import { PairwiseMatrix } from '../../domain/interfaces/IRoutingProvider';
+import { HistoricalCoOccurrenceMatrix } from '../../domain/services/HistoricalCoOccurrenceAnalyzer';
 import {
   RegionalCorridorClassifier,
   StoreCorridorProfile,
@@ -23,6 +24,8 @@ export interface FleetClusteringInput {
   readonly refinementPasses?: number;
   readonly keepSameRegion?: boolean;
   readonly respectReceivingHours?: boolean;
+  readonly learnFromHistory?: boolean;
+  readonly historicalCoOccurrence?: HistoricalCoOccurrenceMatrix;
 }
 
 interface VehicleBin {
@@ -205,11 +208,21 @@ export class PairwiseFleetClusterer {
           enforceRegion && profiles[i].corridorId === profiles[j].corridorId
             ? 28
             : 0;
+        const useHistory = input.learnFromHistory !== false;
         const sameHabitualBonus =
+          useHistory &&
           items[i].habitualDriverId &&
           items[i].habitualDriverId === items[j].habitualDriverId
             ? 3.5
             : 0;
+        const historyAffinity =
+          useHistory && input.historicalCoOccurrence
+            ? input.historicalCoOccurrence.getPairAffinity(
+                items[i].storeId,
+                items[j].storeId
+              )
+            : 0;
+        const historyBonus = historyAffinity * 18;
 
         const saving =
           c0i +
@@ -217,7 +230,8 @@ export class PairwiseFleetClusterer {
           GASKELL_LAMBDA * cij -
           penalty +
           sameCorridorBonus +
-          sameHabitualBonus;
+          sameHabitualBonus +
+          historyBonus;
 
         if (saving > 0) {
           savings.push({ i, j, saving });
@@ -327,7 +341,8 @@ export class PairwiseFleetClusterer {
 
       activeClusters.forEach((c, idx) => {
         if (c.nodes.length < 2) return;
-        const score = c.weightKg + c.nodes.length * 180;
+        // Prioritize splitting overcrowded clusters (e.g. 8 stops) before smaller ones (e.g. 3 stops)
+        const score = c.nodes.length * 600 + c.weightKg;
         if (score > bestScore) {
           bestScore = score;
           splitIdx = idx;
@@ -789,15 +804,61 @@ export class PairwiseFleetClusterer {
 
     let cost = this.computePureTravelCost(route, input);
     cost += this.computeRouteRegionalPenalty(route, input, profiles);
+    cost += this.computeWorkloadBalancePenalty(route.length, input);
 
-    for (const idx of route) {
-      const habitual = input.items[idx].habitualDriverId;
-      if (habitual && driverId && habitual === driverId) {
-        cost -= 2.2;
+    if (input.learnFromHistory !== false) {
+      for (const idx of route) {
+        const habitual = input.items[idx].habitualDriverId;
+        if (habitual && driverId && habitual === driverId) {
+          cost -= 2.2;
+        }
+      }
+
+      if (input.historicalCoOccurrence && route.length >= 2) {
+        let coAffinitySum = 0;
+        for (let i = 0; i < route.length - 1; i += 1) {
+          for (let j = i + 1; j < route.length; j += 1) {
+            coAffinitySum += input.historicalCoOccurrence.getPairAffinity(
+              input.items[route[i]].storeId,
+              input.items[route[j]].storeId
+            );
+          }
+        }
+        // Cap reward so history strongly guides grouping without overriding regional barriers
+        cost -= Math.min(95, coAffinitySum * 8.5);
       }
     }
 
     return cost;
+  }
+
+  /**
+   * Soft workload balance penalty that discourages 1-stop orphan trucks and overcrowded
+   * 8+ stop trucks within compatible regions, while remaining strictly smaller than
+   * cross-region barriers so it never mixes incompatible corridors (e.g. Campinas + Ubatuba).
+   */
+  private computeWorkloadBalancePenalty(
+    stopCount: number,
+    input: FleetClusteringInput
+  ): number {
+    if (input.drivers.length < 2 || input.items.length < 3 || stopCount === 0) {
+      return 0;
+    }
+
+    const avgStops = input.items.length / input.drivers.length;
+    const minComfortable = Math.max(2, Math.floor(avgStops) - 1);
+    const maxComfortable = Math.ceil(avgStops) + 1;
+
+    let penalty = 0;
+    if (avgStops >= 2.2 && stopCount < minComfortable) {
+      const deficit = minComfortable - stopCount;
+      penalty += deficit * 52;
+    } else if (stopCount > maxComfortable) {
+      const excess = stopCount - maxComfortable;
+      penalty += excess * 42;
+    }
+
+    return penalty;
   }
 
   private computePureTravelCost(

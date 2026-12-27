@@ -2,6 +2,7 @@ import { ThinkingEffortLevel } from '../../core/events/AppEvents';
 import {
   FleetDeliveryItemInput,
   FleetDriverInput,
+  FleetOptimizationOptions,
   FleetOptimizationResult,
   FleetRowAssignment,
   IFleetOptimizer,
@@ -101,7 +102,8 @@ export class GeminiRouteOptimizer implements IRouteOptimizer, IFleetOptimizer {
 
   public async optimizeFleet(
     drivers: ReadonlyArray<FleetDriverInput>,
-    items: ReadonlyArray<FleetDeliveryItemInput>
+    items: ReadonlyArray<FleetDeliveryItemInput>,
+    options?: FleetOptimizationOptions
   ): Promise<FleetOptimizationResult> {
     if (drivers.length === 0 || items.length === 0) {
       return {
@@ -120,7 +122,7 @@ export class GeminiRouteOptimizer implements IRouteOptimizer, IFleetOptimizer {
     // without risking large-JSON LLM timeouts or token rate limits
     if (this.fallbackChain.hasAnyProvider() && items.length <= 55) {
       try {
-        const prompt = this.buildFleetPrompt(drivers, items);
+        const prompt = this.buildFleetPrompt(drivers, items, options);
         const parsed = await this.callAiJson<FleetAiPayload>(prompt);
         candidateAssignments = this.validateFleetAssignments(
           drivers,
@@ -238,10 +240,23 @@ export class GeminiRouteOptimizer implements IRouteOptimizer, IFleetOptimizer {
 
   private buildFleetPrompt(
     drivers: ReadonlyArray<FleetDriverInput>,
-    items: ReadonlyArray<FleetDeliveryItemInput>
+    items: ReadonlyArray<FleetDeliveryItemInput>,
+    options?: FleetOptimizationOptions
   ): string {
     const now = new Date();
     const currentTime = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    const priority = options?.priority ?? 'balanced';
+    const keepSameRegion = options?.keepSameRegion !== false;
+    const respectReceivingHours = options?.respectReceivingHours !== false;
+    const learnFromHistory = options?.learnFromHistory !== false;
+
+    const priorityDescriptions: Record<string, string> = {
+      balanced: 'Melhor rota geral (equilíbrio entre diesel, tempo e semáforos)',
+      shortest: 'Menor distância total (km)',
+      cheapest: 'Menor custo de diesel (R$)',
+      'fewest-lights': 'Menos semáforos e menos para-e-anda',
+      fastest: 'Menor tempo total de operação',
+    };
 
     const vehicleSpecs = drivers.map((d) => ({
       rowId: d.rowId,
@@ -274,22 +289,41 @@ export class GeminiRouteOptimizer implements IRouteOptimizer, IFleetOptimizer {
         lat: Number(s.lat.toFixed(5)),
         lng: Number(s.lng.toFixed(5)),
         pesoKg: s.weightKg,
-        recebeAPartirDas: s.receivingStartTime,
-        motoristaHabitualId: s.habitualDriverId ?? null,
-        motoristaHabitual: s.habitualDriverName ?? null,
+        ...(respectReceivingHours
+          ? { recebeAPartirDas: s.receivingStartTime }
+          : {}),
+        ...(learnFromHistory
+          ? {
+              motoristaHabitualId: s.habitualDriverId ?? null,
+              motoristaHabitual: s.habitualDriverName ?? null,
+              paresFrequentesNoHistorico: s.historicalPartners ?? [],
+            }
+          : {}),
       };
     });
 
+    const avgStops = (items.length / Math.max(1, drivers.length)).toFixed(1);
+    const rules: string[] = [
+      '1. CAPACIDADE DE CARGA (OBRIGATÓRIA): a soma de "pesoKg" em cada veículo NÃO pode ultrapassar "capacidadeMaximaKg".',
+      `2. PRIORIDADE PRINCIPAL DO MENU: ${priorityDescriptions[priority] ?? priorityDescriptions.balanced}.`,
+      keepSameRegion
+        ? '3. COESÃO REGIONAL E CORREDOR RODOVIÁRIO (CRÍTICA): mantenha cada veículo ESTRITAMENTE na mesma "regiaoCorredor". NUNCA misture Litoral (Ubatuba, Caraguá, Santos) com Interior/Vale do Paraíba (Campinas, Taubaté, Guaratinguetá, Bragança), e NUNCA misture corredores rodoviários opostos (ex.: Fernão Dias com Dutra). Só una corredores vizinhos compatíveis se houver menos veículos do que regiões.'
+        : '3. FLEXIBILIDADE REGIONAL: otimize livremente pela menor distância/custo mesmo cruzando fronteiras regionais se compensar.',
+      `4. BALANCEAMENTO DE CARGA E ENTREGAS: média esperada de ~${avgStops} paradas/veículo. Evite ao máximo extremos (ex.: um carro com 8 entregas e outro da mesma região com apenas 1 entrega); equilibre a quantidade de paradas e o peso entre os veículos compatíveis SEM violar a regra regional.`,
+      respectReceivingHours
+        ? '5. HORÁRIO DE ABERTURA DAS LOJAS (ATIVO): dentro de cada veículo, atenda PRIMEIRO as lojas com "recebeAPartirDas" mais cedo (ex.: 06:00 → 06:30 → 08:00) e evite chegada antes da abertura.'
+        : '5. HORÁRIO DE ABERTURA: ignorar janelas de recebimento nesta otimização.',
+      learnFromHistory
+        ? '6. APRENDIZADO COM O HISTÓRICO (ATIVO): considere fortemente "paresFrequentesNoHistorico" (lojas que costumam ir juntas no mesmo caminhão) e "motoristaHabitualId" como candidatas naturais a permanecerem no mesmo veículo.'
+        : '6. HISTÓRICO: não utilizar histórico anterior nesta montagem.',
+      '7. SEQUÊNCIA CONTÍNUA: dentro de cada veículo, ordene as paradas sem zigue-zague. Cada "itemId" deve aparecer EXATAMENTE UMA VEZ.',
+    ];
+
     return [
-      'Você é um motor especialista em roteirização logística de caminhões no Brasil.',
+      'Você é um especialista sênior em roteirização e montagem de itinerários de distribuição logística no Brasil.',
       `Horário atual de referência (trânsito): ${currentTime}.`,
-      'REDISTRIBUA e ORDENE todas as entregas abaixo entre os veículos disponíveis.',
-      'Regras obrigatórias (em ordem estrita de prioridade):',
-      '1. CAPACIDADE DE CARGA (PRIORIDADE MÁXIMA): a soma de "pesoKg" dos itens atribuídos a cada veículo NÃO pode ultrapassar "capacidadeMaximaKg".',
-      '2. COESÃO REGIONAL E CORREDOR RODOVIÁRIO (REGRA CRÍTICA): mantenha cada veículo ESTRITAMENTE na mesma "regiaoCorredor". NUNCA misture Litoral (Ubatuba, Caraguá, Santos) com Interior/Vale do Paraíba (Campinas, Taubaté, Guaratinguetá, Bragança), e NUNCA misture corredores rodoviários opostos (ex.: Fernão Dias/Bragança com Dutra/Taubaté, ou Anhanguera/Campinas com Castelo/Sorocaba). Rotas urbanas na Capital podem ter mais paradas que rotas longas de rodovia — NÃO force número igual de paradas se isso misturar regiões! Só agrupe regiões vizinhas compatíveis quando houver menos veículos do que regiões.',
-      '3. MOTORISTA HABITUAL: quando compatível com a mesma região e capacidade, prefira atribuir a loja ao veículo de seu "motoristaHabitualId".',
-      '4. SEQUÊNCIA CONTÍNUA NO MESMO EIXO: dentro de cada veículo, ordene as paradas na progressão natural da rodovia/região sem zigue-zague, minimizando km total, faróis, diesel e respeitando "recebeAPartirDas".',
-      '5. Cada "itemId" deve aparecer EXATAMENTE UMA VEZ no resultado final.',
+      'Monte o melhor itinerário possível obedecendo estritamente aos critérios configurados no menu:',
+      ...rules,
       `Veículos: ${JSON.stringify(vehicleSpecs)}`,
       `Entregas: ${JSON.stringify(itemSpecs)}`,
       'Retorne APENAS JSON puro no formato: {"assignments":[{"rowId":"...","itemIds":["item-0","item-1"]}]}',

@@ -1,14 +1,20 @@
 import {
   AppEvents,
   DailyOrderItem,
+  OptimizationPriority,
   RouteTrialEntry,
   RowRouteMetrics,
+  ThinkingEffortLevel,
 } from '../core/events/AppEvents';
 import { EventBus } from '../core/events/EventBus';
 import { Driver } from '../domain/models/Driver';
 import { DriverRouteAssignment } from '../domain/models/DriverRouteAssignment';
 import { Store } from '../domain/models/Store';
 import { ChipFlipAnimator } from './components/ChipFlipAnimator';
+import {
+  PRIORITY_OPTIONS,
+  THINKING_LEVEL_META,
+} from './components/OptimizationCriteriaCatalog';
 import { PanelResizer } from './components/PanelResizer';
 import { SearchableDropdown, SelectOption } from './components/SearchableSelect';
 
@@ -54,7 +60,14 @@ export class RouteMatrixView {
   private liveMetricsTimer: number | null = null;
   private readonly liveMetricsState = new Map<
     string,
-    { km: number; cost: number; kg: number; capKg: number; plate: string }
+    {
+      km: number;
+      cost: number;
+      kg: number;
+      etaMin: number;
+      capKg: number;
+      plate: string;
+    }
   >();
   private suppressNextFlip = false;
   private rows: ReadonlyArray<DriverRouteAssignment> = [];
@@ -64,6 +77,11 @@ export class RouteMatrixView {
   private recentlyUpdatedMetricRowIds = new Set<string>();
   private recentlySettledRowIds = new Set<string>();
   private expandedComparisonRowIds = new Set<string>();
+  private optimizePopoverEl: HTMLElement | null = null;
+  private optimizePopoverRowId: string | null = null;
+  private optimizationPriority: OptimizationPriority = 'balanced';
+  private thinkingEffort: ThinkingEffortLevel = 3;
+  private respectReceivingHours = true;
   private rowMetrics: Record<string, RowRouteMetrics> = {};
   private rowTrials: Record<string, RouteTrialEntry[]> = {};
   private dailyOrders: ReadonlyArray<DailyOrderItem> = [];
@@ -72,6 +90,7 @@ export class RouteMatrixView {
   private isDailyOrdersOpen = false;
   private keepDailyOrdersOpenOnNextMapOpen = false;
   private dailyOrdersResizer: PanelResizer | null = null;
+  private boardScrollResizeObserver: ResizeObserver | null = null;
   private redistributeAcrossDrivers = false;
   private hasUnsavedChanges = false;
   private selectedDate = '';
@@ -103,6 +122,7 @@ export class RouteMatrixView {
     this.eventBus.on('nav:tab-changed', ({ tab }) => {
       this.dropdown.close();
       this.closeWeightPopover();
+      this.closeRowOptimizePopover();
       this.container.classList.toggle('is-hidden', tab !== 'routes');
     });
 
@@ -116,6 +136,9 @@ export class RouteMatrixView {
         rowMetrics,
         rowTrials,
         redistributeAcrossDrivers,
+        optimizationPriority,
+        thinkingEffort,
+        respectReceivingHours,
         isDirty,
       }) => {
         const nextOptimizing = new Set(optimizingRowIds);
@@ -180,6 +203,9 @@ export class RouteMatrixView {
         this.rowMetrics = rowMetrics;
         this.rowTrials = rowTrials;
         this.redistributeAcrossDrivers = redistributeAcrossDrivers;
+        this.optimizationPriority = optimizationPriority;
+        this.thinkingEffort = thinkingEffort;
+        this.respectReceivingHours = respectReceivingHours;
         this.hasUnsavedChanges = isDirty;
 
         justFinished.forEach((id) => this.recentlySettledRowIds.add(id));
@@ -373,25 +399,11 @@ export class RouteMatrixView {
       hasSelectedDate && this.layoutMode === 'rows'
         ? this.renderMatrixGridHeader(matrixStopColumns)
         : '';
-    const loadedBadge = this.loadedItineraryDate
-      ? `
-        <span class="loaded-itinerary-badge" title="Itinerário carregado da data ${this.formatDateBr(this.loadedItineraryDate)}">
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect>
-            <line x1="16" y1="2" x2="16" y2="6"></line>
-            <line x1="8" y1="2" x2="8" y2="6"></line>
-            <line x1="3" y1="10" x2="21" y2="10"></line>
-          </svg>
-          Itinerário de ${this.formatDateBr(this.loadedItineraryDate)}
-        </span>
-      `
-      : '';
 
     this.container.innerHTML = `
       <div class="workspace-header matrix-workspace-header">
         <div class="matrix-title-group">
           <h2>Matriz de Rotas</h2>
-          ${loadedBadge}
         </div>
 
         <div class="matrix-header-center">
@@ -576,7 +588,19 @@ export class RouteMatrixView {
     `;
 
     const nextScroll = this.container.querySelector<HTMLElement>('.routes-board-scroll');
+    this.boardScrollResizeObserver?.disconnect();
+    this.boardScrollResizeObserver = null;
     if (nextScroll) {
+      nextScroll.style.setProperty('--matrix-stop-count', String(matrixStopColumns));
+      const syncClientWidth = (): void => {
+        nextScroll.style.setProperty(
+          '--matrix-client-w',
+          `${nextScroll.clientWidth}px`
+        );
+      };
+      syncClientWidth();
+      this.boardScrollResizeObserver = new ResizeObserver(syncClientWidth);
+      this.boardScrollResizeObserver.observe(nextScroll);
       nextScroll.scrollTop = savedScrollTop;
     }
 
@@ -891,6 +915,7 @@ export class RouteMatrixView {
         <div class="matrix-grid-head-driver">
           <span class="matrix-grid-head-index">#</span>
           <span class="matrix-grid-head-driver-label">Motorista</span>
+          <span class="matrix-grid-head-info">Resumo</span>
         </div>
         <div class="matrix-grid-head-stops">${stopHeaders}</div>
       </div>
@@ -919,6 +944,7 @@ export class RouteMatrixView {
     const isThinking = this.optimizingRowIds.has(row.id);
     const isSettled = this.recentlySettledRowIds.has(row.id);
     const isComparisonOpen = this.expandedComparisonRowIds.has(row.id);
+    const isOptimizeOpen = this.optimizePopoverRowId === row.id && !isThinking;
     const driver = this.drivers.find((d) => d.id === row.driverId);
     const historicalDriverName = this.historicalDriverNames[row.id];
     const driverLabel =
@@ -938,70 +964,68 @@ export class RouteMatrixView {
         ? 'is-high'
         : '';
 
-    const isMetricUpdating = this.updatingMetricRowIds.has(row.id) || isThinking;
-    const isMetricUpdated = this.recentlyUpdatedMetricRowIds.has(row.id);
-    const hasStores = row.getFilledStoreIds().length > 0;
-
-    const statsLine = [
-      driver?.plate ?? '',
-      metrics ? `${metrics.totalDistanceKm.toFixed(1)} km` : '',
-      metrics ? `R$ ${metrics.estimatedDieselCost.toFixed(2).replace('.', ',')}` : '',
-    ]
-      .filter(Boolean)
-      .join(' · ');
-
-    const metricClasses = [
-      'driver-plate-tag',
-      isMetricUpdating ? 'is-metric-updating' : '',
-      isMetricUpdated ? 'is-metric-updated' : '',
-    ]
-      .filter(Boolean)
-      .join(' ');
-
-    const statsHtml = statsLine
-      ? `<span class="${metricClasses}" data-live-metrics="${row.id}">${this.escapeHtml(statsLine)}</span>`
+    const kmText = metrics
+      ? `${metrics.totalDistanceKm.toFixed(1)} km`
       : isThinking
-        ? `<span class="${metricClasses}" data-live-metrics="${row.id}">${this.escapeHtml(
-            [driver?.plate ?? '', '0.0 km', 'R$ 0,00'].filter(Boolean).join(' · ')
-          )}</span>`
-        : hasStores
-          ? `<span class="driver-plate-tag is-metric-skeleton" aria-label="Calculando rota"></span>`
-          : '';
+        ? '0.0 km'
+        : '—';
+    const etaText = metrics?.estimatedFinishTime
+      ? metrics.estimatedFinishTime
+      : isThinking
+        ? '00:00'
+        : '—';
+    const kgText =
+      totalWeightKg > 0
+        ? `${Math.round(totalWeightKg).toLocaleString('pt-BR')} kg`
+        : isThinking
+          ? '0 kg'
+          : '—';
+    const costText = metrics
+      ? `R$ ${metrics.estimatedDieselCost.toFixed(2).replace('.', ',')}`
+      : isThinking
+        ? 'R$ 0,00'
+        : '—';
 
-    const showLiveCapacity = totalWeightKg > 0 || isThinking;
-    const effectiveCapKg = capacityKg ?? 2000;
-    const displayKg = totalWeightKg > 0 ? totalWeightKg : 0;
-    const displayPct = Math.round((displayKg / effectiveCapKg) * 100);
-    const displayBarPct = Math.min(100, displayPct);
-
-    const matrixCapPillHtml =
-      this.layoutMode === 'rows' && showLiveCapacity
-        ? `<span class="matrix-cap-pill ${barStateClass}" data-live-cap-pill="${row.id}">${
-            capacityKg || isThinking
-              ? `${displayPct}% · ${displayKg} kg`
-              : `${displayKg} kg`
-          }</span>`
-        : '';
-
-    const matrixCapBarHtml =
-      this.layoutMode === 'rows' && showLiveCapacity && (capacityKg || isThinking)
-        ? `<span class="matrix-cap-bar ${barStateClass}"><i data-live-cap-bar="${row.id}" style="width:${displayBarPct}%"></i></span>`
-        : '';
-
-    const capacityHtml =
-      this.layoutMode === 'rows'
-        ? matrixCapPillHtml || matrixCapBarHtml
-          ? `<div class="matrix-meta-right">${matrixCapBarHtml}${matrixCapPillHtml}</div>`
-          : ''
-        : showLiveCapacity
-          ? `<div class="driver-capacity ${barStateClass}">
-            ${capacityKg || isThinking
-              ? `<span class="capacity-track"><i data-live-cap-bar="${row.id}" style="width:${displayBarPct}%"></i></span>
-                   <span class="capacity-text" data-live-cap-pill="${row.id}">${displayKg} / ${effectiveCapKg} kg</span>`
-              : `<span class="capacity-text" data-live-cap-pill="${row.id}">${displayKg} kg</span>`
-            }
-          </div>`
-          : '';
+    const isMetricUpdated = this.recentlyUpdatedMetricRowIds.has(row.id);
+    const infoColumnHtml = `
+      <div
+        class="matrix-info-col ${this.layoutMode === 'columns' ? 'is-cards-info' : ''} ${isThinking ? 'is-ai-active' : ''} ${isMetricUpdated ? 'is-metric-updated' : ''}"
+        data-info-row="${row.id}"
+      >
+        <div class="matrix-info-grid">
+          <span class="matrix-info-item" title="Distância total">
+            <svg class="matrix-info-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="6" cy="19" r="3"></circle>
+              <path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"></path>
+              <circle cx="18" cy="5" r="3"></circle>
+            </svg>
+            <span class="matrix-info-val" data-live-km="${row.id}">${kmText}</span>
+          </span>
+          <span class="matrix-info-item" title="Hora estimada de chegada/retorno">
+            <svg class="matrix-info-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="9"></circle>
+              <polyline points="12 7 12 12 15.5 14"></polyline>
+            </svg>
+            <span class="matrix-info-val" data-live-eta="${row.id}">${this.escapeHtml(etaText)}</span>
+          </span>
+          <span class="matrix-info-item ${barStateClass}" title="${capacityKg ? `Carga: ${totalWeightKg} / ${capacityKg} kg (${Math.round(usageRatio * 100)}%)` : 'Peso total'}">
+            <svg class="matrix-info-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="5" r="2.5"></circle>
+              <path d="M6.5 8h11l1.5 11H5L6.5 8z"></path>
+            </svg>
+            <span class="matrix-info-val" data-live-kg="${row.id}">${kgText}</span>
+          </span>
+          <span class="matrix-info-item" title="Custo estimado de diesel">
+            <svg class="matrix-info-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="9"></circle>
+              <path d="M14.5 9.5a2.5 2.5 0 0 0-2.5-1.5c-1.4 0-2.5.8-2.5 2s1.1 1.7 2.5 2 2.5.8 2.5 2-1.1 2-2.5 2a2.5 2.5 0 0 1-2.5-1.5"></path>
+              <line x1="12" y1="6.5" x2="12" y2="17.5"></line>
+            </svg>
+            <span class="matrix-info-val" data-live-cost="${row.id}">${costText}</span>
+          </span>
+        </div>
+      </div>
+    `;
 
     const filledEntries = row.getFilledEntries();
     const chipsHtml = filledEntries
@@ -1104,9 +1128,9 @@ export class RouteMatrixView {
         </button>
         <button
           type="button"
-          class="row-ai-btn"
+          class="row-ai-btn ${isOptimizeOpen ? 'is-open' : ''}"
           data-optimize-row="${row.id}"
-          title="Otimizar esta rota com IA"
+          title="Configurar e otimizar esta rota com IA"
           aria-label="Otimizar rota com IA"
         >
           <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
@@ -1188,11 +1212,9 @@ export class RouteMatrixView {
                 </button>
                 <div class="row-actions-group">${actionButtons}</div>
               </div>
-              ${statsHtml || capacityHtml
-        ? `<div class="driver-meta-row">${statsHtml}${capacityHtml}</div>`
-        : ''
-      }
+              ${this.layoutMode === 'columns' ? infoColumnHtml : ''}
             </div>
+            ${this.layoutMode === 'rows' ? infoColumnHtml : ''}
           </div>
 
           <div class="chips-track" data-drop-row="${row.id}">
@@ -1473,6 +1495,7 @@ export class RouteMatrixView {
           const rowId = button.dataset.openMapRow;
           if (rowId) {
             this.dropdown.close();
+            this.closeRowOptimizePopover();
             this.closeOtherComparisonDrawers(rowId);
             this.eventBus.emit('matrix:row-selected', { rowId });
           }
@@ -1490,6 +1513,7 @@ export class RouteMatrixView {
           const willOpen = !this.expandedComparisonRowIds.has(rowId);
 
           if (willOpen) {
+            this.closeRowOptimizePopover();
             this.closeOtherComparisonDrawers(rowId);
             if (this.activeRowId && this.activeRowId !== rowId) {
               this.eventBus.emit('map:close-requested', undefined);
@@ -1540,8 +1564,11 @@ export class RouteMatrixView {
         button.addEventListener('click', (event) => {
           event.stopPropagation();
           const rowId = button.dataset.optimizeRow;
-          if (rowId) {
-            this.eventBus.emit('matrix:row-optimize-requested', { rowId });
+          if (!rowId) return;
+          if (this.optimizePopoverRowId === rowId) {
+            this.closeRowOptimizePopover();
+          } else {
+            this.openRowOptimizePopover(button, rowId);
           }
         });
       });
@@ -1557,6 +1584,222 @@ export class RouteMatrixView {
           }
         });
       });
+  }
+
+  private openRowOptimizePopover(anchor: HTMLElement, rowId: string): void {
+    this.closeRowOptimizePopover();
+    this.dropdown.close();
+    this.closeWeightPopover();
+
+    const row = this.rows.find((r) => r.id === rowId);
+    const driver = row
+      ? this.drivers.find((d) => d.id === row.driverId)
+      : undefined;
+    const driverLabel =
+      (this.loadedItineraryDate ? this.historicalDriverNames[rowId] : undefined) ??
+      driver?.name ??
+      this.historicalDriverNames[rowId] ??
+      'Motorista';
+
+    const priorityOptionsHtml = PRIORITY_OPTIONS.map(
+      (opt) =>
+        `<option value="${opt.value}" ${this.optimizationPriority === opt.value ? 'selected' : ''}>${opt.label}</option>`
+    ).join('');
+
+    const popover = document.createElement('div');
+    popover.className = 'optimize-popover is-row-optimize-popover';
+    popover.setAttribute('role', 'dialog');
+    popover.setAttribute('aria-label', `Otimizar rota de ${driverLabel}`);
+    popover.innerHTML = `
+      <header class="optimize-popover-header">
+        <div class="optimize-popover-title">
+          <strong>Otimizar Rota</strong>
+          <span>${this.escapeHtml(driverLabel)}</span>
+        </div>
+        <button type="button" class="map-close-btn" data-row-opt-close title="Fechar" aria-label="Fechar">
+          &times;
+        </button>
+      </header>
+
+      <div class="optimize-popover-body">
+        <label class="optimize-popover-field">
+          <span class="optimize-sub-label">Prioridade</span>
+          <select class="toolbar-priority-select optimize-popover-select" data-row-opt-priority>
+            ${priorityOptionsHtml}
+          </select>
+        </label>
+
+        <div class="optimize-thinking-box">
+          <div class="optimize-thinking-head">
+            <span class="optimize-sub-label">Nível de pensamento</span>
+            <span class="optimize-thinking-pill" data-row-opt-pill>
+              ${this.thinkingEffort}/5 · ${THINKING_LEVEL_META[this.thinkingEffort].label}
+            </span>
+          </div>
+          <input
+            class="optimize-thinking-slider"
+            type="range"
+            min="1"
+            max="5"
+            step="1"
+            value="${this.thinkingEffort}"
+            data-row-opt-thinking
+            style="--slider-pct: ${((this.thinkingEffort - 1) / 4) * 100}%"
+          />
+          <div class="optimize-thinking-ticks" aria-hidden="true">
+            <span>Rápido</span>
+            <span>Balanceado</span>
+            <span>Máximo</span>
+          </div>
+          <span class="optimize-thinking-hint" data-row-opt-hint>
+            ${THINKING_LEVEL_META[this.thinkingEffort].hint}
+          </span>
+        </div>
+
+        <label class="optimize-toggle-row">
+          <div class="optimize-toggle-copy">
+            <strong>Respeitar horário das lojas</strong>
+            <span>Atende primeiro quem abre mais cedo e evita espera</span>
+          </div>
+          <span class="optimize-switch">
+            <input
+              type="checkbox"
+              data-row-opt-hours
+              ${this.respectReceivingHours ? 'checked' : ''}
+            />
+            <span class="optimize-switch-track"></span>
+          </span>
+        </label>
+      </div>
+
+      <footer class="optimize-popover-footer is-single-action">
+        <button type="button" class="btn-ai-sm optimize-popover-action-btn" data-row-opt-run>
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8L12 2z" />
+          </svg>
+          Otimizar Rota
+        </button>
+      </footer>
+    `;
+
+    document.body.appendChild(popover);
+    this.optimizePopoverEl = popover;
+    this.optimizePopoverRowId = rowId;
+    anchor.classList.add('is-open');
+
+    const rect = anchor.getBoundingClientRect();
+    const popRect = popover.getBoundingClientRect();
+    const margin = 12;
+    let left = Math.round(rect.left - 24);
+    let top = Math.round(rect.bottom + 8);
+    if (left + popRect.width > window.innerWidth - margin) {
+      left = Math.max(margin, window.innerWidth - popRect.width - margin);
+    }
+    if (left < margin) left = margin;
+    if (top + popRect.height > window.innerHeight - margin) {
+      top = Math.max(margin, Math.round(rect.top - popRect.height - 8));
+    }
+    popover.style.left = `${left}px`;
+    popover.style.top = `${top}px`;
+
+    popover
+      .querySelector('[data-row-opt-close]')
+      ?.addEventListener('click', () => this.closeRowOptimizePopover());
+
+    popover
+      .querySelector<HTMLSelectElement>('[data-row-opt-priority]')
+      ?.addEventListener('change', (e) => {
+        const value = (e.currentTarget as HTMLSelectElement)
+          .value as OptimizationPriority;
+        this.optimizationPriority = value;
+        this.suppressNextFlip = true;
+        this.eventBus.emit('matrix:optimization-priority-changed', {
+          priority: value,
+        });
+      });
+
+    const slider = popover.querySelector<HTMLInputElement>(
+      '[data-row-opt-thinking]'
+    );
+    slider?.addEventListener('input', () => {
+      const level = Math.max(
+        1,
+        Math.min(5, Math.round(slider.valueAsNumber || 3))
+      ) as ThinkingEffortLevel;
+      this.thinkingEffort = level;
+      slider.style.setProperty('--slider-pct', `${((level - 1) / 4) * 100}%`);
+      const pill = popover.querySelector('[data-row-opt-pill]');
+      if (pill) pill.textContent = `${level}/5 · ${THINKING_LEVEL_META[level].label}`;
+      const hint = popover.querySelector('[data-row-opt-hint]');
+      if (hint) hint.textContent = THINKING_LEVEL_META[level].hint;
+    });
+    slider?.addEventListener('change', () => {
+      const level = Math.max(
+        1,
+        Math.min(5, Math.round(slider.valueAsNumber || 3))
+      ) as ThinkingEffortLevel;
+      this.suppressNextFlip = true;
+      this.eventBus.emit('matrix:thinking-effort-changed', {
+        thinkingEffort: level,
+      });
+    });
+
+    popover
+      .querySelector<HTMLInputElement>('[data-row-opt-hours]')
+      ?.addEventListener('change', (e) => {
+        const checked = (e.currentTarget as HTMLInputElement).checked;
+        this.respectReceivingHours = checked;
+        this.suppressNextFlip = true;
+        this.eventBus.emit('matrix:respect-receiving-hours-changed', {
+          respectReceivingHours: checked,
+        });
+      });
+
+    popover
+      .querySelector('[data-row-opt-run]')
+      ?.addEventListener('click', () => {
+        this.closeRowOptimizePopover();
+        this.eventBus.emit('matrix:row-optimize-requested', { rowId });
+      });
+
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') this.closeRowOptimizePopover();
+    };
+    const onOutsideMouseDown = (e: MouseEvent): void => {
+      const target = e.target as HTMLElement | null;
+      if (!target || !this.optimizePopoverEl) return;
+      if (this.optimizePopoverEl.contains(target)) return;
+      if (target.closest(`[data-optimize-row="${rowId}"]`)) return;
+      this.closeRowOptimizePopover();
+    };
+
+    (popover as HTMLElement & { __cleanup?: () => void }).__cleanup = () => {
+      window.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('mousedown', onOutsideMouseDown);
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.setTimeout(() => {
+      document.addEventListener('mousedown', onOutsideMouseDown);
+    }, 0);
+  }
+
+  private closeRowOptimizePopover(): void {
+    const prevRowId = this.optimizePopoverRowId;
+    if (this.optimizePopoverEl) {
+      const pop = this.optimizePopoverEl as HTMLElement & {
+        __cleanup?: () => void;
+      };
+      pop.__cleanup?.();
+      pop.remove();
+      this.optimizePopoverEl = null;
+    }
+    this.optimizePopoverRowId = null;
+    if (prevRowId) {
+      this.container
+        .querySelector(`[data-optimize-row="${prevRowId}"]`)
+        ?.classList.remove('is-open');
+    }
   }
 
   private closeOtherComparisonDrawers(exceptRowId?: string): void {
@@ -2169,10 +2412,12 @@ export class RouteMatrixView {
         metrics && metrics.estimatedDieselCost > 0
           ? metrics.estimatedDieselCost
           : seedKm * 0.92;
+      const seedEtaMin = 11 * 60 + 30 + Math.round(Math.random() * 180);
       this.liveMetricsState.set(rowId, {
         km: seedKm,
         cost: seedCost,
         kg: seedKg,
+        etaMin: seedEtaMin,
         capKg,
         plate: driver?.plate ?? '',
       });
@@ -2196,9 +2441,15 @@ export class RouteMatrixView {
       const kmDelta = (Math.random() - 0.52) * Math.max(4.5, state.km * 0.08);
       state.km = Math.max(12, state.km + kmDelta);
       state.cost = Math.max(10, state.km * (0.84 + Math.random() * 0.16));
+      state.etaMin = Math.max(
+        8 * 60,
+        Math.min(19 * 60, state.etaMin + Math.round((Math.random() - 0.5) * 18))
+      );
 
       if (realKg > 0) {
-        const kgJitter = Math.round((Math.random() - 0.5) * Math.max(40, realKg * 0.08));
+        const kgJitter = Math.round(
+          (Math.random() - 0.5) * Math.max(40, realKg * 0.08)
+        );
         state.kg = Math.max(80, Math.min(state.capKg, realKg + kgJitter));
       } else {
         const kgDelta = Math.round((Math.random() - 0.48) * 140);
@@ -2208,36 +2459,29 @@ export class RouteMatrixView {
         );
       }
 
-      const pct = Math.round((state.kg / state.capKg) * 100);
-      const barPct = Math.min(100, pct);
+      const hh = String(Math.floor(state.etaMin / 60)).padStart(2, '0');
+      const mm = String(state.etaMin % 60).padStart(2, '0');
 
-      const metricsEl = this.container.querySelector<HTMLElement>(
-        `[data-live-metrics="${rowId}"]`
+      const kmEl = this.container.querySelector<HTMLElement>(
+        `[data-live-km="${rowId}"]`
       );
-      if (metricsEl) {
-        const parts = [
-          state.plate,
-          `${state.km.toFixed(1)} km`,
-          `R$ ${state.cost.toFixed(2).replace('.', ',')}`,
-        ].filter(Boolean);
-        metricsEl.textContent = parts.join(' · ');
-      }
+      if (kmEl) kmEl.textContent = `${state.km.toFixed(1)} km`;
 
-      const barEl = this.container.querySelector<HTMLElement>(
-        `[data-live-cap-bar="${rowId}"]`
+      const etaEl = this.container.querySelector<HTMLElement>(
+        `[data-live-eta="${rowId}"]`
       );
-      if (barEl) {
-        barEl.style.width = `${barPct}%`;
-      }
+      if (etaEl) etaEl.textContent = `${hh}:${mm}`;
 
-      const pillEl = this.container.querySelector<HTMLElement>(
-        `[data-live-cap-pill="${rowId}"]`
+      const kgEl = this.container.querySelector<HTMLElement>(
+        `[data-live-kg="${rowId}"]`
       );
-      if (pillEl) {
-        pillEl.textContent =
-          this.layoutMode === 'rows'
-            ? `${pct}% · ${state.kg} kg`
-            : `${state.kg} / ${state.capKg} kg`;
+      if (kgEl) kgEl.textContent = `${Math.round(state.kg).toLocaleString('pt-BR')} kg`;
+
+      const costEl = this.container.querySelector<HTMLElement>(
+        `[data-live-cost="${rowId}"]`
+      );
+      if (costEl) {
+        costEl.textContent = `R$ ${state.cost.toFixed(2).replace('.', ',')}`;
       }
     });
   }
@@ -2576,12 +2820,6 @@ export class RouteMatrixView {
     return rows
       .map((row) => `${row.id}:${row.getFilledStoreIds().join(',')}`)
       .join('|');
-  }
-
-  private formatDateBr(isoDate: string): string {
-    const [year, month, day] = isoDate.split('-');
-    if (!year || !month || !day) return isoDate;
-    return `${day}/${month}/${year}`;
   }
 
   private escapeHtml(value: string): string {

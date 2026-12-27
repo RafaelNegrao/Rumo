@@ -39,6 +39,7 @@ import {
 } from '../infrastructure/seed/RandomWeightsTestHelper';
 import { PairwiseFleetClusterer } from '../infrastructure/optimization/PairwiseFleetClusterer';
 import { PairwiseMatrixRouteSolver } from '../infrastructure/optimization/PairwiseMatrixRouteSolver';
+import { HistoricalCoOccurrenceAnalyzer } from '../domain/services/HistoricalCoOccurrenceAnalyzer';
 import { RouteTrialEvaluator } from './RouteTrialEvaluator';
 import { StoreDriverHistoryCalculator } from './StoreDriverHistoryCalculator';
 
@@ -50,6 +51,7 @@ const OPTIMIZATION_PRIORITY_STATE_KEY = 'optimization-priority';
 const THINKING_EFFORT_STATE_KEY = 'thinking-effort';
 const RESPECT_RECEIVING_HOURS_STATE_KEY = 'respect-receiving-hours';
 const KEEP_SAME_REGION_STATE_KEY = 'keep-same-region';
+const LEARN_FROM_HISTORY_STATE_KEY = 'learn-from-history';
 const ROW_METRICS_STATE_KEY = 'row-metrics';
 const ROW_TRIALS_STATE_KEY = 'row-trials';
 const DAILY_ORDERS_STATE_KEY = 'daily-orders';
@@ -67,6 +69,7 @@ export class RouteMatrixController {
   private thinkingEffort: ThinkingEffortLevel = 3;
   private respectReceivingHours = true;
   private keepSameRegion = true;
+  private learnFromHistory = true;
   private cleanMatrixSnapshot = '';
   private drivers: ReadonlyArray<Driver> = [];
   private stores: ReadonlyArray<Store> = [];
@@ -81,6 +84,8 @@ export class RouteMatrixController {
   private readonly storeHistoryCalculator = new StoreDriverHistoryCalculator();
   private readonly pairwiseSolver = new PairwiseMatrixRouteSolver();
   private readonly fleetClusterer = new PairwiseFleetClusterer();
+  private readonly historyCoOccurrenceAnalyzer =
+    new HistoricalCoOccurrenceAnalyzer();
 
   constructor(
     private readonly eventBus: EventBus<AppEvents>,
@@ -138,6 +143,12 @@ export class RouteMatrixController {
     );
     if (savedKeepSameRegion === false || savedKeepSameRegion === 'false') {
       this.keepSameRegion = false;
+    }
+    const savedLearnFromHistory = this.stateStore.get<boolean | string>(
+      LEARN_FROM_HISTORY_STATE_KEY
+    );
+    if (savedLearnFromHistory === false || savedLearnFromHistory === 'false') {
+      this.learnFromHistory = false;
     }
     const savedThinking = Number(
       this.stateStore.get<number | string>(THINKING_EFFORT_STATE_KEY)
@@ -612,6 +623,15 @@ export class RouteMatrixController {
       this.stateStore.set(KEEP_SAME_REGION_STATE_KEY, keepSameRegion);
       this.emitMatrixState();
     });
+
+    this.eventBus.on(
+      'matrix:learn-from-history-changed',
+      ({ learnFromHistory }) => {
+        this.learnFromHistory = learnFromHistory;
+        this.stateStore.set(LEARN_FROM_HISTORY_STATE_KEY, learnFromHistory);
+        this.emitMatrixState();
+      }
+    );
 
     this.eventBus.on('matrix:optimization-priority-changed', ({ priority }) => {
       this.optimizationPriority = priority;
@@ -1713,9 +1733,33 @@ export class RouteMatrixController {
       5: 8,
     };
 
+    const historicalCoOccurrence = this.learnFromHistory
+      ? this.historyCoOccurrenceAnalyzer.analyze(this.itineraries)
+      : undefined;
+
+    const allowedStoreIds = new Set(fleetItems.map((i) => i.storeId));
+    const storeNameById = new Map(this.stores.map((s) => [s.id, s.name]));
+    const enrichedFleetItems: FleetDeliveryItemInput[] = fleetItems.map((item) => {
+      if (!this.learnFromHistory || !historicalCoOccurrence) {
+        return {
+          ...item,
+          habitualDriverId: null,
+          habitualDriverName: null,
+          historicalPartners: [],
+        };
+      }
+      const partners = historicalCoOccurrence
+        .getTopPartners(item.storeId, allowedStoreIds, 4)
+        .map((p) => `${storeNameById.get(p.storeId) ?? p.storeId} (${p.count}x)`);
+      return {
+        ...item,
+        historicalPartners: partners,
+      };
+    });
+
     const clusteringInput = {
       drivers: fleetDrivers,
-      items: fleetItems,
+      items: enrichedFleetItems,
       matrixWithDepot,
       priority: this.optimizationPriority,
       dieselPricePerLiter: this.settings.dieselPricePerLiter,
@@ -1723,6 +1767,8 @@ export class RouteMatrixController {
       refinementPasses: passesByEffort[this.thinkingEffort] ?? 3,
       keepSameRegion: this.keepSameRegion,
       respectReceivingHours: this.respectReceivingHours,
+      learnFromHistory: this.learnFromHistory,
+      historicalCoOccurrence,
     };
 
     const clarkeWrightAssignments =
@@ -1731,7 +1777,13 @@ export class RouteMatrixController {
     try {
       const aiResult = await this.fleetOptimizer.optimizeFleet(
         fleetDrivers,
-        fleetItems
+        enrichedFleetItems,
+        {
+          priority: this.optimizationPriority,
+          respectReceivingHours: this.respectReceivingHours,
+          keepSameRegion: this.keepSameRegion,
+          learnFromHistory: this.learnFromHistory,
+        }
       );
       const refinedAiAssignments =
         this.fleetClusterer.refineExistingAssignments(
@@ -2715,6 +2767,7 @@ export class RouteMatrixController {
       thinkingEffort: this.thinkingEffort,
       respectReceivingHours: this.respectReceivingHours,
       keepSameRegion: this.keepSameRegion,
+      learnFromHistory: this.learnFromHistory,
       isDirty: this.hasUnsavedMatrixChanges(),
     });
   }

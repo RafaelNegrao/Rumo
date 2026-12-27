@@ -1,3 +1,5 @@
+import { OptimizationPriority } from '../../core/events/AppEvents';
+
 export interface FleetDriverInput {
   rowId: string;
   driverId?: string | null;
@@ -18,6 +20,14 @@ export interface FleetDeliveryItemInput {
   weightKg: number;
   habitualDriverId?: string | null;
   habitualDriverName?: string | null;
+  historicalPartners?: string[];
+}
+
+export interface FleetOptimizationOptions {
+  priority?: OptimizationPriority;
+  respectReceivingHours?: boolean;
+  keepSameRegion?: boolean;
+  learnFromHistory?: boolean;
 }
 
 export interface FleetRowAssignment {
@@ -32,6 +42,7 @@ export interface FleetOptimizationResult {
 export interface IFleetOptimizer {
   optimizeFleet(
     drivers: ReadonlyArray<FleetDriverInput>,
-    items: ReadonlyArray<FleetDeliveryItemInput>
+    items: ReadonlyArray<FleetDeliveryItemInput>,
+    options?: FleetOptimizationOptions
   ): Promise<FleetOptimizationResult>;
 }

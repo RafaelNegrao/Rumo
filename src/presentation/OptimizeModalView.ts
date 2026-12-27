@@ -5,28 +5,10 @@ import {
   ThinkingEffortLevel,
 } from '../core/events/AppEvents';
 import { EventBus } from '../core/events/EventBus';
-
-const THINKING_LEVEL_META: Record<
-  ThinkingEffortLevel,
-  { label: string; hint: string }
-> = {
-  1: { label: 'Rápido', hint: 'Resposta imediata com 1 ciclo de refinamento' },
-  2: { label: 'Leve', hint: 'Equilíbrio ágil com 2 ciclos de otimização' },
-  3: { label: 'Balanceado', hint: 'Padrão · 3 ciclos + raciocínio médio da IA' },
-  4: { label: 'Profundo', hint: '5 ciclos + análise estendida de rotas' },
-  5: { label: 'Máximo', hint: '8 ciclos + raciocínio máximo da IA (8.192 tokens)' },
-};
-
-const PRIORITY_OPTIONS: ReadonlyArray<{
-  value: OptimizationPriority;
-  label: string;
-}> = [
-  { value: 'balanced', label: 'Melhor rota' },
-  { value: 'shortest', label: 'Menor rota (km)' },
-  { value: 'cheapest', label: 'Menor valor (R$)' },
-  { value: 'fewest-lights', label: 'Menos semáforos' },
-  { value: 'fastest', label: 'Mais rápida (tempo)' },
-];
+import {
+  PRIORITY_OPTIONS,
+  THINKING_LEVEL_META,
+} from './components/OptimizationCriteriaCatalog';
 
 export class OptimizeModalView {
   private popoverEl: HTMLElement | null = null;
@@ -35,6 +17,7 @@ export class OptimizeModalView {
   private thinkingEffort: ThinkingEffortLevel = 3;
   private respectReceivingHours = true;
   private keepSameRegion = true;
+  private learnFromHistory = true;
   private dailyOrders: ReadonlyArray<DailyOrderItem> = [];
   private selectedDate = new Date().toISOString().slice(0, 10);
   private defaultVehicleCapacityKg = 2000;
@@ -89,6 +72,7 @@ export class OptimizeModalView {
         thinkingEffort,
         respectReceivingHours,
         keepSameRegion,
+        learnFromHistory,
         optimizingRowIds,
       }) => {
         const hasDefinedMatrix =
@@ -105,6 +89,7 @@ export class OptimizeModalView {
         this.thinkingEffort = thinkingEffort;
         this.respectReceivingHours = respectReceivingHours;
         this.keepSameRegion = keepSameRegion;
+        this.learnFromHistory = learnFromHistory;
         this.isOptimizing = optimizingRowIds.length > 0;
         if (this.popoverEl) {
           this.renderContent();
@@ -331,6 +316,21 @@ export class OptimizeModalView {
               <span class="optimize-switch-track"></span>
             </span>
           </label>
+
+          <label class="optimize-toggle-row" for="modal-learn-history-toggle">
+            <div class="optimize-toggle-copy">
+              <strong>Aprender com o histórico</strong>
+              <span>Agrupa lojas que costumam ir juntas nos itinerários salvos</span>
+            </div>
+            <span class="optimize-switch">
+              <input
+                id="modal-learn-history-toggle"
+                type="checkbox"
+                ${this.learnFromHistory ? 'checked' : ''}
+              />
+              <span class="optimize-switch-track"></span>
+            </span>
+          </label>
         </div>
 
         <div class="optimize-popover-divider"></div>
@@ -487,6 +487,16 @@ export class OptimizeModalView {
         this.keepSameRegion = checked;
         this.eventBus.emit('matrix:keep-same-region-changed', {
           keepSameRegion: checked,
+        });
+      });
+
+    this.popoverEl
+      .querySelector<HTMLInputElement>('#modal-learn-history-toggle')
+      ?.addEventListener('change', (event) => {
+        const checked = (event.currentTarget as HTMLInputElement).checked;
+        this.learnFromHistory = checked;
+        this.eventBus.emit('matrix:learn-from-history-changed', {
+          learnFromHistory: checked,
         });
       });
 
