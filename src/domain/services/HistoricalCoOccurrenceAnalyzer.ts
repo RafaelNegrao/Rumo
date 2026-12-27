@@ -8,6 +8,7 @@ export interface HistoricalCoOccurrenceMatrix {
     allowedStoreIds: ReadonlySet<string>,
     limit?: number
   ): Array<{ storeId: string; count: number; affinity: number }>;
+  toAffinityMap(allowedStoreIds: ReadonlySet<string>): Map<string, number>;
 }
 
 export class HistoricalCoOccurrenceAnalyzer {
@@ -87,10 +88,24 @@ export class HistoricalCoOccurrenceAnalyzer {
       return ranked.slice(0, limit);
     };
 
+    const toAffinityMap = (
+      allowedStoreIds: ReadonlySet<string>
+    ): Map<string, number> => {
+      const map = new Map<string, number>();
+      pairCounts.forEach((_, key) => {
+        const [a, b] = key.split('||');
+        if (!allowedStoreIds.has(a) || !allowedStoreIds.has(b)) return;
+        const affinity = getPairAffinity(a, b);
+        if (affinity > 0) map.set(key, affinity);
+      });
+      return map;
+    };
+
     return {
       getPairCount,
       getPairAffinity,
       getTopPartners,
+      toAffinityMap,
     };
   }
 

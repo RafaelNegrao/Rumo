@@ -18,6 +18,7 @@ export class OptimizeModalView {
   private respectReceivingHours = true;
   private keepSameRegion = true;
   private balanceStoresAcrossDrivers = true;
+  private preferHabitualDriver = true;
   private learnFromHistory = true;
   private dailyOrders: ReadonlyArray<DailyOrderItem> = [];
   private selectedDate = new Date().toISOString().slice(0, 10);
@@ -74,6 +75,7 @@ export class OptimizeModalView {
         respectReceivingHours,
         keepSameRegion,
         balanceStoresAcrossDrivers,
+        preferHabitualDriver,
         learnFromHistory,
         optimizingRowIds,
       }) => {
@@ -92,6 +94,7 @@ export class OptimizeModalView {
         this.respectReceivingHours = respectReceivingHours;
         this.keepSameRegion = keepSameRegion;
         this.balanceStoresAcrossDrivers = balanceStoresAcrossDrivers;
+        this.preferHabitualDriver = preferHabitualDriver;
         this.learnFromHistory = learnFromHistory;
         this.isOptimizing = optimizingRowIds.length > 0;
         if (this.popoverEl) {
@@ -336,6 +339,21 @@ export class OptimizeModalView {
             </span>
           </label>
 
+          <label class="optimize-toggle-row" for="modal-prefer-habitual-toggle">
+            <div class="optimize-toggle-copy">
+              <strong>Priorizar motorista habitual</strong>
+              <span>Direciona cada loja ao motorista que normalmente a atende</span>
+            </div>
+            <span class="optimize-switch">
+              <input
+                id="modal-prefer-habitual-toggle"
+                type="checkbox"
+                ${this.preferHabitualDriver ? 'checked' : ''}
+              />
+              <span class="optimize-switch-track"></span>
+            </span>
+          </label>
+
           <label class="optimize-toggle-row" for="modal-learn-history-toggle">
             <div class="optimize-toggle-copy">
               <strong>Aprender com o histórico</strong>
@@ -537,6 +555,16 @@ export class OptimizeModalView {
         this.balanceStoresAcrossDrivers = checked;
         this.eventBus.emit('matrix:balance-stores-changed', {
           balanceStoresAcrossDrivers: checked,
+        });
+      });
+
+    this.popoverEl
+      .querySelector<HTMLInputElement>('#modal-prefer-habitual-toggle')
+      ?.addEventListener('change', (event) => {
+        const checked = (event.currentTarget as HTMLInputElement).checked;
+        this.preferHabitualDriver = checked;
+        this.eventBus.emit('matrix:prefer-habitual-driver-changed', {
+          preferHabitualDriver: checked,
         });
       });
 

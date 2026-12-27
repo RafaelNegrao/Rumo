@@ -27,9 +27,9 @@ export interface PairwiseCandidateSolution {
 const HELD_KARP_LIMIT_BY_EFFORT: Record<ThinkingEffortLevel, number> = {
   1: 0,
   2: 7,
-  3: 10,
-  4: 12,
-  5: 13,
+  3: 9,
+  4: 10,
+  5: 11,
 };
 
 export class PairwiseMatrixRouteSolver {

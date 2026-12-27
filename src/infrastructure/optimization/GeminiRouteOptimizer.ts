@@ -266,6 +266,7 @@ export class GeminiRouteOptimizer implements IRouteOptimizer, IFleetOptimizer {
     const priority = options?.priority ?? 'balanced';
     const keepSameRegion = options?.keepSameRegion !== false;
     const balanceStores = options?.balanceStoresAcrossDrivers !== false;
+    const preferHabitualDriver = options?.preferHabitualDriver !== false;
     const respectReceivingHours = options?.respectReceivingHours !== false;
     const learnFromHistory = options?.learnFromHistory !== false;
 
@@ -316,10 +317,14 @@ export class GeminiRouteOptimizer implements IRouteOptimizer, IFleetOptimizer {
         ...(respectReceivingHours
           ? { recebeAPartirDas: s.receivingStartTime }
           : {}),
-        ...(learnFromHistory
+        ...(preferHabitualDriver
           ? {
               motoristaHabitualId: s.habitualDriverId ?? null,
               motoristaHabitual: s.habitualDriverName ?? null,
+            }
+          : {}),
+        ...(learnFromHistory
+          ? {
               paresFrequentesNoHistorico: s.historicalPartners ?? [],
             }
           : {}),
@@ -341,10 +346,13 @@ export class GeminiRouteOptimizer implements IRouteOptimizer, IFleetOptimizer {
       respectReceivingHours
         ? '5. RESPEITAR HORÁRIO DAS LOJAS (ATIVO — OBRIGATÓRIO): dentro de cada veículo, ordene estritamente para atender PRIMEIRO quem abre mais cedo (ex.: 05:30 → 06:30 → 08:00) evitando espera e inversões de horário.'
         : '5. RESPEITAR HORÁRIO DAS LOJAS (DESATIVADO): ignore completamente o horário de abertura das lojas; ordene apenas pela melhor progressão geográfica/viária.',
+      preferHabitualDriver
+        ? '6. PRIORIZAR MOTORISTA HABITUAL (ATIVO): direcione cada entrega ao seu "motoristaHabitualId" sempre que esse motorista estiver na lista e a capacidade/região permitir.'
+        : '6. MOTORISTA HABITUAL (DESATIVADO): distribua livremente sem prender lojas ao motorista habitual.',
       learnFromHistory
-        ? '6. APRENDER COM O HISTÓRICO (ATIVO): priorize fortemente manter juntos os "paresFrequentesNoHistorico" e atribuir ao "motoristaHabitualId" quando compatível.'
-        : '6. APRENDER COM O HISTÓRICO (DESATIVADO): ignore completamente histórico anterior ou motoristas habituais.',
-      '7. SEQUÊNCIA CONTÍNUA: dentro de cada veículo, ordene as paradas sem zigue-zague. Cada "itemId" deve aparecer EXATAMENTE UMA VEZ.',
+        ? '7. APRENDER COM O HISTÓRICO (ATIVO): priorize manter juntas no mesmo veículo as lojas listadas em "paresFrequentesNoHistorico".'
+        : '7. APRENDER COM O HISTÓRICO (DESATIVADO): ignore pares frequentes de itinerários anteriores.',
+      '8. SEQUÊNCIA CONTÍNUA: dentro de cada veículo, ordene as paradas sem zigue-zague. Cada "itemId" deve aparecer EXATAMENTE UMA VEZ.',
     ];
 
     return [
@@ -470,7 +478,7 @@ export class GeminiRouteOptimizer implements IRouteOptimizer, IFleetOptimizer {
     items: ReadonlyArray<FleetDeliveryItemInput>,
     options?: FleetOptimizationOptions
   ): FleetRowAssignment[] {
-    const useHistory = options?.learnFromHistory !== false;
+    const useHabitual = options?.preferHabitualDriver !== false;
     const balanceStores = options?.balanceStoresAcrossDrivers !== false;
     const avgStops = items.length / Math.max(1, drivers.length);
     const bins = drivers.map((driver) => ({
@@ -500,10 +508,10 @@ export class GeminiRouteOptimizer implements IRouteOptimizer, IFleetOptimizer {
         const refCoord = this.getBinCentroid(bin) ?? bin.origin;
         const distKm = refCoord ? refCoord.distanceKmTo(itemCoord) : 0;
         const habitualBonus =
-          useHistory &&
+          useHabitual &&
           item.habitualDriverId &&
           bin.driverId === item.habitualDriverId
-            ? -22
+            ? -36
             : 0;
         const stopCountPenalty = balanceStores
           ? Math.max(0, bin.items.length - Math.floor(avgStops)) * 28

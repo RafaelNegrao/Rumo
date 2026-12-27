@@ -169,6 +169,7 @@ export interface AppEvents {
   'matrix:respect-receiving-hours-changed': { respectReceivingHours: boolean };
   'matrix:keep-same-region-changed': { keepSameRegion: boolean };
   'matrix:balance-stores-changed': { balanceStoresAcrossDrivers: boolean };
+  'matrix:prefer-habitual-driver-changed': { preferHabitualDriver: boolean };
   'matrix:learn-from-history-changed': { learnFromHistory: boolean };
   'matrix:endpoints-changed': { startId: string; endId: string };
   'matrix:row-selected': { rowId: string };
@@ -235,6 +236,7 @@ export interface AppEvents {
     respectReceivingHours: boolean;
     keepSameRegion: boolean;
     balanceStoresAcrossDrivers: boolean;
+    preferHabitualDriver: boolean;
     learnFromHistory: boolean;
     isDirty: boolean;
   };

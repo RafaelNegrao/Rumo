@@ -32,6 +32,7 @@ export interface FleetOptimizationOptions {
   respectReceivingHours?: boolean;
   keepSameRegion?: boolean;
   balanceStoresAcrossDrivers?: boolean;
+  preferHabitualDriver?: boolean;
   learnFromHistory?: boolean;
 }
 

@@ -37,8 +37,7 @@ import {
   generateRandomStoreWeightKg,
   simulateDailyOrders,
 } from '../infrastructure/seed/RandomWeightsTestHelper';
-import { PairwiseFleetClusterer } from '../infrastructure/optimization/PairwiseFleetClusterer';
-import { PairwiseMatrixRouteSolver } from '../infrastructure/optimization/PairwiseMatrixRouteSolver';
+import { AsyncOptimizationRunner } from '../infrastructure/optimization/AsyncOptimizationRunner';
 import { HistoricalCoOccurrenceAnalyzer } from '../domain/services/HistoricalCoOccurrenceAnalyzer';
 import { RouteTrialEvaluator } from './RouteTrialEvaluator';
 import { StoreDriverHistoryCalculator } from './StoreDriverHistoryCalculator';
@@ -52,6 +51,7 @@ const THINKING_EFFORT_STATE_KEY = 'thinking-effort';
 const RESPECT_RECEIVING_HOURS_STATE_KEY = 'respect-receiving-hours';
 const KEEP_SAME_REGION_STATE_KEY = 'keep-same-region';
 const BALANCE_STORES_STATE_KEY = 'balance-stores-across-drivers';
+const PREFER_HABITUAL_DRIVER_STATE_KEY = 'prefer-habitual-driver';
 const LEARN_FROM_HISTORY_STATE_KEY = 'learn-from-history';
 const ROW_METRICS_STATE_KEY = 'row-metrics';
 const ROW_TRIALS_STATE_KEY = 'row-trials';
@@ -71,6 +71,7 @@ export class RouteMatrixController {
   private respectReceivingHours = true;
   private keepSameRegion = true;
   private balanceStoresAcrossDrivers = true;
+  private preferHabitualDriver = true;
   private learnFromHistory = true;
   private cleanMatrixSnapshot = '';
   private drivers: ReadonlyArray<Driver> = [];
@@ -84,8 +85,7 @@ export class RouteMatrixController {
   private readonly coordinateCache = new Map<string, Coordinate>();
   private readonly trialEvaluator = new RouteTrialEvaluator();
   private readonly storeHistoryCalculator = new StoreDriverHistoryCalculator();
-  private readonly pairwiseSolver = new PairwiseMatrixRouteSolver();
-  private readonly fleetClusterer = new PairwiseFleetClusterer();
+  private readonly optimizationRunner = new AsyncOptimizationRunner();
   private readonly historyCoOccurrenceAnalyzer =
     new HistoricalCoOccurrenceAnalyzer();
 
@@ -151,6 +151,12 @@ export class RouteMatrixController {
     );
     if (savedBalanceStores === false || savedBalanceStores === 'false') {
       this.balanceStoresAcrossDrivers = false;
+    }
+    const savedPreferHabitual = this.stateStore.get<boolean | string>(
+      PREFER_HABITUAL_DRIVER_STATE_KEY
+    );
+    if (savedPreferHabitual === false || savedPreferHabitual === 'false') {
+      this.preferHabitualDriver = false;
     }
     const savedLearnFromHistory = this.stateStore.get<boolean | string>(
       LEARN_FROM_HISTORY_STATE_KEY
@@ -639,6 +645,18 @@ export class RouteMatrixController {
         this.stateStore.set(
           BALANCE_STORES_STATE_KEY,
           balanceStoresAcrossDrivers
+        );
+        this.emitMatrixState();
+      }
+    );
+
+    this.eventBus.on(
+      'matrix:prefer-habitual-driver-changed',
+      ({ preferHabitualDriver }) => {
+        this.preferHabitualDriver = preferHabitualDriver;
+        this.stateStore.set(
+          PREFER_HABITUAL_DRIVER_STATE_KEY,
+          preferHabitualDriver
         );
         this.emitMatrixState();
       }
@@ -1242,6 +1260,7 @@ export class RouteMatrixController {
       this.optimizingRowIds.add(id);
     });
     this.emitMatrixState();
+    await this.waitNextPaintFrame();
 
     for (const row of candidateRows) {
       const existing =
@@ -1289,7 +1308,9 @@ export class RouteMatrixController {
         });
       }
 
-      const habitualMap = this.computeHabitualDriversByStore();
+      const habitualMap = this.preferHabitualDriver
+        ? this.computeHabitualDriversByStore()
+        : new Map<string, { driverId: string; driverName: string }>();
       for (const item of fleetItems) {
         const habitual = habitualMap.get(item.storeId);
         if (habitual) {
@@ -1298,10 +1319,39 @@ export class RouteMatrixController {
         }
       }
 
+      // Auto-fill any unassigned candidate rows with available registered drivers
+      const assignedDriverIds = new Set(
+        candidateRows
+          .map((row) => row.driverId)
+          .filter((id): id is string => Boolean(id))
+      );
+      const rankedAvailableDrivers = this.rankAvailableDriversForStores(
+        uniqueStoreIds,
+        habitualMap,
+        assignedDriverIds
+      );
+      let availCursor = 0;
+      const autoFilledRowDrivers = new Map<string, string>();
+      for (const row of candidateRows) {
+        if (!row.driverId && availCursor < rankedAvailableDrivers.length) {
+          const picked = rankedAvailableDrivers[availCursor++];
+          autoFilledRowDrivers.set(row.id, picked.id);
+          assignedDriverIds.add(picked.id);
+        }
+      }
+      if (autoFilledRowDrivers.size > 0) {
+        this.rows = this.rows.map((row) => {
+          const nextDriverId = autoFilledRowDrivers.get(row.id);
+          return nextDriverId ? row.withDriver(nextDriverId) : row;
+        });
+      }
+
       const fleetDrivers: FleetDriverInput[] = [];
       for (const row of candidateRows) {
-        const driver = this.getDriverForRow(row);
-        const originWp = await this.resolveOriginWaypointForRow(row);
+        const effectiveRow =
+          this.rows.find((item) => item.id === row.id) ?? row;
+        const driver = this.getDriverForRow(effectiveRow);
+        const originWp = await this.resolveOriginWaypointForRow(effectiveRow);
         const rowItemIds = allEntries
           .filter((e) => e.rowId === row.id && itemById.has(e.itemId))
           .map((e) => e.itemId);
@@ -1518,7 +1568,7 @@ export class RouteMatrixController {
       return;
     }
 
-    const habitualMap = this.learnFromHistory
+    const habitualMap = this.preferHabitualDriver
       ? this.computeHabitualDriversByStore()
       : new Map<string, { driverId: string; driverName: string }>();
     const defaultCapKg = this.settings.defaultVehicleCapacityKg;
@@ -1531,19 +1581,18 @@ export class RouteMatrixController {
     const existingDriverIds = new Set(
       workingRows.map((r) => r.driverId).filter((id): id is string => Boolean(id))
     );
-    for (const order of validOrders) {
+
+    const rankedDriversToAssign = this.rankAvailableDriversForStores(
+      validOrders.map((o) => o.store.id),
+      habitualMap,
+      existingDriverIds
+    );
+    for (const driver of rankedDriversToAssign) {
       if (workingRows.length >= vehicleCount) break;
-      const habitual = habitualMap.get(order.store.id);
-      if (
-        habitual &&
-        !existingDriverIds.has(habitual.driverId) &&
-        this.drivers.some((d) => d.id === habitual.driverId)
-      ) {
-        workingRows.push(
-          DriverRouteAssignment.createEmpty(this.columnCount, habitual.driverId)
-        );
-        existingDriverIds.add(habitual.driverId);
-      }
+      workingRows.push(
+        DriverRouteAssignment.createEmpty(this.columnCount, driver.id)
+      );
+      existingDriverIds.add(driver.id);
     }
 
     while (workingRows.length < vehicleCount) {
@@ -1591,6 +1640,7 @@ export class RouteMatrixController {
       this.optimizingRowIds.add(row.id);
     });
     this.emitMatrixState();
+    await this.waitNextPaintFrame();
 
     try {
       const resolvedStores = await this.resolveWaypointsForStores(
@@ -1763,22 +1813,30 @@ export class RouteMatrixController {
     const allowedStoreIds = new Set(fleetItems.map((i) => i.storeId));
     const storeNameById = new Map(this.stores.map((s) => [s.id, s.name]));
     const enrichedFleetItems: FleetDeliveryItemInput[] = fleetItems.map((item) => {
-      if (!this.learnFromHistory || !historicalCoOccurrence) {
-        return {
-          ...item,
-          habitualDriverId: null,
-          habitualDriverName: null,
-          historicalPartners: [],
-        };
-      }
-      const partners = historicalCoOccurrence
-        .getTopPartners(item.storeId, allowedStoreIds, 4)
-        .map((p) => `${storeNameById.get(p.storeId) ?? p.storeId} (${p.count}x)`);
+      const partners =
+        this.learnFromHistory && historicalCoOccurrence
+          ? historicalCoOccurrence
+              .getTopPartners(item.storeId, allowedStoreIds, 4)
+              .map(
+                (p) => `${storeNameById.get(p.storeId) ?? p.storeId} (${p.count}x)`
+              )
+          : [];
       return {
         ...item,
+        habitualDriverId: this.preferHabitualDriver
+          ? (item.habitualDriverId ?? null)
+          : null,
+        habitualDriverName: this.preferHabitualDriver
+          ? (item.habitualDriverName ?? null)
+          : null,
         historicalPartners: partners,
       };
     });
+
+    const historicalPairAffinities =
+      this.learnFromHistory && historicalCoOccurrence
+        ? historicalCoOccurrence.toAffinityMap(allowedStoreIds)
+        : undefined;
 
     const clusteringInput = {
       drivers: fleetDrivers,
@@ -1791,15 +1849,18 @@ export class RouteMatrixController {
       refinementPasses: passesByEffort[this.thinkingEffort] ?? 3,
       keepSameRegion: this.keepSameRegion,
       balanceStoresAcrossDrivers: this.balanceStoresAcrossDrivers,
+      preferHabitualDriver: this.preferHabitualDriver,
       respectReceivingHours: this.respectReceivingHours,
       learnFromHistory: this.learnFromHistory,
-      historicalCoOccurrence,
+      historicalPairAffinities,
       departureMinutes: this.settings.getDepartureMinutes(),
       unloadingMinutesPerStore: this.settings.unloadingMinutesPerStore,
     };
 
     const clarkeWrightAssignments =
-      this.fleetClusterer.buildOptimalAssignments(clusteringInput);
+      await this.optimizationRunner.buildOptimalFleetAssignments(
+        clusteringInput
+      );
 
     if (this.thinkingEffort === 1) {
       return clarkeWrightAssignments;
@@ -1815,24 +1876,25 @@ export class RouteMatrixController {
           respectReceivingHours: this.respectReceivingHours,
           keepSameRegion: this.keepSameRegion,
           balanceStoresAcrossDrivers: this.balanceStoresAcrossDrivers,
+          preferHabitualDriver: this.preferHabitualDriver,
           learnFromHistory: this.learnFromHistory,
         }
       );
-      const refinedAiAssignments =
-        this.fleetClusterer.refineExistingAssignments(
+      const [refinedAiAssignments, cwCost, rawAiCost] = await Promise.all([
+        this.optimizationRunner.refineFleetAssignments(
           aiResult.assignments,
           clusteringInput
-        );
-
-      const cwCost = this.fleetClusterer.evaluateTotalFleetCost(
-        clarkeWrightAssignments,
-        clusteringInput
-      );
-      const rawAiCost = this.fleetClusterer.evaluateTotalFleetCost(
-        aiResult.assignments,
-        clusteringInput
-      );
-      const refinedAiCost = this.fleetClusterer.evaluateTotalFleetCost(
+        ),
+        this.optimizationRunner.evaluateFleetCost(
+          clarkeWrightAssignments,
+          clusteringInput
+        ),
+        this.optimizationRunner.evaluateFleetCost(
+          aiResult.assignments,
+          clusteringInput
+        ),
+      ]);
+      const refinedAiCost = await this.optimizationRunner.evaluateFleetCost(
         refinedAiAssignments,
         clusteringInput
       );
@@ -2017,6 +2079,7 @@ export class RouteMatrixController {
       this.rowTrials.set(rowId, []);
       this.optimizingRowIds.add(rowId);
       this.emitMatrixState();
+      await this.waitNextPaintFrame();
     }
 
     if (this.activeRowId === rowId) {
@@ -2281,7 +2344,8 @@ export class RouteMatrixController {
       respectReceivingHours: this.respectReceivingHours,
     };
 
-    const pairwiseCandidates = this.pairwiseSolver.solveCandidates(solverInput);
+    const pairwiseCandidates =
+      await this.optimizationRunner.solveRouteCandidates(solverInput);
     for (const candidate of pairwiseCandidates) {
       const orderedEntries = candidate.orderedStopIndices.map(
         (idx) => resolved[idx]
@@ -2811,6 +2875,40 @@ export class RouteMatrixController {
       .join(';;');
   }
 
+  private rankAvailableDriversForStores(
+    storeIds: ReadonlyArray<string>,
+    habitualMap: ReadonlyMap<string, { driverId: string; driverName: string }>,
+    excludedDriverIds: ReadonlySet<string>
+  ): Driver[] {
+    const scoreByDriverId = new Map<string, number>();
+    if (this.preferHabitualDriver) {
+      for (const storeId of storeIds) {
+        const habitual = habitualMap.get(storeId);
+        if (habitual) {
+          scoreByDriverId.set(
+            habitual.driverId,
+            (scoreByDriverId.get(habitual.driverId) ?? 0) + 1
+          );
+        }
+      }
+    }
+
+    return this.drivers
+      .filter((driver) => !excludedDriverIds.has(driver.id))
+      .sort((a, b) => {
+        const diff =
+          (scoreByDriverId.get(b.id) ?? 0) - (scoreByDriverId.get(a.id) ?? 0);
+        if (diff !== 0) return diff;
+        return a.name.localeCompare(b.name, 'pt-BR');
+      });
+  }
+
+  private waitNextPaintFrame(): Promise<void> {
+    return new Promise((resolve) => {
+      window.requestAnimationFrame(() => resolve());
+    });
+  }
+
   private emitMatrixState(): void {
     this.saveRowMetrics();
     this.saveRowTrials();
@@ -2830,6 +2928,7 @@ export class RouteMatrixController {
       respectReceivingHours: this.respectReceivingHours,
       keepSameRegion: this.keepSameRegion,
       balanceStoresAcrossDrivers: this.balanceStoresAcrossDrivers,
+      preferHabitualDriver: this.preferHabitualDriver,
       learnFromHistory: this.learnFromHistory,
       isDirty: this.hasUnsavedMatrixChanges(),
     });

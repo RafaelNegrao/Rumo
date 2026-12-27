@@ -28,9 +28,11 @@ export interface FleetClusteringInput {
   readonly refinementPasses?: number;
   readonly keepSameRegion?: boolean;
   readonly balanceStoresAcrossDrivers?: boolean;
+  readonly preferHabitualDriver?: boolean;
   readonly respectReceivingHours?: boolean;
   readonly learnFromHistory?: boolean;
   readonly historicalCoOccurrence?: HistoricalCoOccurrenceMatrix;
+  readonly historicalPairAffinities?: ReadonlyMap<string, number>;
   readonly departureMinutes?: number;
   readonly unloadingMinutesPerStore?: number;
 }
@@ -68,8 +70,18 @@ const LNS_CYCLES_BY_EFFORT: Record<ThinkingEffortLevel, number> = {
   5: 5,
 };
 
+const TIME_BUDGET_MS_BY_EFFORT: Record<ThinkingEffortLevel, number> = {
+  1: 120,
+  2: 240,
+  3: 480,
+  4: 900,
+  5: 1500,
+};
+
 export class PairwiseFleetClusterer {
   private readonly corridorClassifier = new RegionalCorridorClassifier();
+  private regionalPenaltyMatrix: Float64Array | null = null;
+  private regionalPenaltySize = 0;
 
   public buildOptimalAssignments(
     input: FleetClusteringInput
@@ -80,21 +92,33 @@ export class PairwiseFleetClusterer {
     }
 
     const effort: ThinkingEffortLevel = input.thinkingEffort ?? 3;
+    const deadlineMs =
+      Date.now() + (TIME_BUDGET_MS_BY_EFFORT[effort] ?? 480);
     const profiles = this.buildProfiles(input);
+    this.prepareRegionalPenaltyCache(input, profiles);
     const receivingMinutes = this.parseAllReceivingMinutes(items);
     const lambdas = LAMBDAS_BY_EFFORT[effort] ?? LAMBDAS_BY_EFFORT[3];
 
     let bestBins: VehicleBin[] | null = null;
     let bestTotalCost = Number.POSITIVE_INFINITY;
 
-    for (const lambda of lambdas) {
+    for (let idx = 0; idx < lambdas.length; idx += 1) {
+      if (idx > 0 && Date.now() >= deadlineMs) break;
+      const lambda = lambdas[idx];
       const candidateBins = this.buildRegionalClustersAndAssignBins(
         input,
         profiles,
         receivingMinutes,
         lambda
       );
-      this.polishBins(candidateBins, input, profiles, receivingMinutes, effort);
+      this.polishBins(
+        candidateBins,
+        input,
+        profiles,
+        receivingMinutes,
+        effort,
+        deadlineMs
+      );
 
       const cost = this.evaluateBinsTotalCost(
         candidateBins,
@@ -108,9 +132,21 @@ export class PairwiseFleetClusterer {
       }
     }
 
-    if (effort >= 5 && items.length >= drivers.length && drivers.length >= 2) {
+    if (
+      effort >= 5 &&
+      Date.now() < deadlineMs &&
+      items.length >= drivers.length &&
+      drivers.length >= 2
+    ) {
       const sweepBins = this.buildAngularSweepSeedBins(input, profiles);
-      this.polishBins(sweepBins, input, profiles, receivingMinutes, effort);
+      this.polishBins(
+        sweepBins,
+        input,
+        profiles,
+        receivingMinutes,
+        effort,
+        deadlineMs
+      );
       const sweepCost = this.evaluateBinsTotalCost(
         sweepBins,
         input,
@@ -126,6 +162,7 @@ export class PairwiseFleetClusterer {
     const lnsCycles = LNS_CYCLES_BY_EFFORT[effort] ?? 0;
     if (bestBins && lnsCycles > 0 && items.length >= 4) {
       for (let cycle = 0; cycle < lnsCycles; cycle += 1) {
+        if (Date.now() >= deadlineMs) break;
         const perturbed = this.cloneBins(bestBins);
         this.applyRuinAndRecreateStep(
           perturbed,
@@ -134,7 +171,14 @@ export class PairwiseFleetClusterer {
           receivingMinutes,
           cycle
         );
-        this.polishBins(perturbed, input, profiles, receivingMinutes, effort);
+        this.polishBins(
+          perturbed,
+          input,
+          profiles,
+          receivingMinutes,
+          effort,
+          deadlineMs
+        );
         const nextCost = this.evaluateBinsTotalCost(
           perturbed,
           input,
@@ -161,7 +205,10 @@ export class PairwiseFleetClusterer {
   ): FleetRowAssignment[] {
     const { drivers, items } = input;
     const effort: ThinkingEffortLevel = input.thinkingEffort ?? 3;
+    const deadlineMs =
+      Date.now() + Math.round((TIME_BUDGET_MS_BY_EFFORT[effort] ?? 480) * 0.7);
     const profiles = this.buildProfiles(input);
+    this.prepareRegionalPenaltyCache(input, profiles);
     const receivingMinutes = this.parseAllReceivingMinutes(items);
     const indexByItemId = new Map(items.map((item, idx) => [item.itemId, idx]));
 
@@ -181,7 +228,7 @@ export class PairwiseFleetClusterer {
       };
     });
 
-    this.polishBins(bins, input, profiles, receivingMinutes, effort);
+    this.polishBins(bins, input, profiles, receivingMinutes, effort, deadlineMs);
 
     return bins.map((bin) => ({
       rowId: bin.rowId,
@@ -195,6 +242,7 @@ export class PairwiseFleetClusterer {
   ): number {
     const { drivers, items } = input;
     const profiles = this.buildProfiles(input);
+    this.prepareRegionalPenaltyCache(input, profiles);
     const receivingMinutes = this.parseAllReceivingMinutes(items);
     const indexByItemId = new Map(items.map((item, idx) => [item.itemId, idx]));
     let total = 0;
@@ -223,12 +271,73 @@ export class PairwiseFleetClusterer {
     return total;
   }
 
+  private prepareRegionalPenaltyCache(
+    input: FleetClusteringInput,
+    profiles: ReadonlyArray<StoreCorridorProfile>
+  ): void {
+    const m = input.items.length;
+    this.regionalPenaltySize = m;
+    if (input.keepSameRegion === false || m === 0) {
+      this.regionalPenaltyMatrix = null;
+      return;
+    }
+    const table = new Float64Array(m * m);
+    for (let i = 0; i < m; i += 1) {
+      for (let j = i + 1; j < m; j += 1) {
+        const roadKm = input.matrixWithDepot.distancesKm[i + 1]?.[j + 1] ?? 0;
+        const p = this.corridorClassifier.computePairIncompatibilityPenalty(
+          profiles[i],
+          profiles[j],
+          roadKm
+        );
+        table[i * m + j] = p;
+        table[j * m + i] = p;
+      }
+    }
+    this.regionalPenaltyMatrix = table;
+  }
+
+  private getPairRegionalPenalty(
+    a: number,
+    b: number,
+    input: FleetClusteringInput,
+    profiles: ReadonlyArray<StoreCorridorProfile>
+  ): number {
+    if (input.keepSameRegion === false || a === b) return 0;
+    if (this.regionalPenaltyMatrix && this.regionalPenaltySize === input.items.length) {
+      return this.regionalPenaltyMatrix[a * this.regionalPenaltySize + b];
+    }
+    const roadKm = input.matrixWithDepot.distancesKm[a + 1]?.[b + 1] ?? 0;
+    return this.corridorClassifier.computePairIncompatibilityPenalty(
+      profiles[a],
+      profiles[b],
+      roadKm
+    );
+  }
+
+  private getHistoricalPairAffinity(
+    storeIdA: string,
+    storeIdB: string,
+    input: FleetClusteringInput
+  ): number {
+    if (input.learnFromHistory === false || storeIdA === storeIdB) return 0;
+    if (input.historicalCoOccurrence) {
+      return input.historicalCoOccurrence.getPairAffinity(storeIdA, storeIdB);
+    }
+    if (input.historicalPairAffinities) {
+      const key = storeIdA < storeIdB ? `${storeIdA}||${storeIdB}` : `${storeIdB}||${storeIdA}`;
+      return input.historicalPairAffinities.get(key) ?? 0;
+    }
+    return 0;
+  }
+
   private polishBins(
     bins: VehicleBin[],
     input: FleetClusteringInput,
     profiles: ReadonlyArray<StoreCorridorProfile>,
     receivingMinutes: ReadonlyArray<number | null>,
-    effort: ThinkingEffortLevel
+    effort: ThinkingEffortLevel,
+    deadlineMs: number
   ): void {
     if (input.balanceStoresAcrossDrivers !== false) {
       this.rebalanceExtremeStopCounts(bins, input, profiles, receivingMinutes);
@@ -241,12 +350,14 @@ export class PairwiseFleetClusterer {
     const passes =
       effort === 1 ? 1 : effort === 2 ? 2 : effort === 3 ? 3 : effort === 4 ? 4 : 5;
     for (let pass = 0; pass < passes; pass += 1) {
+      if (pass > 0 && Date.now() >= deadlineMs) break;
       this.refineWithCrossVehicleMovesAndSwaps(
         bins,
         input,
         profiles,
         receivingMinutes,
-        effort
+        effort,
+        deadlineMs
       );
       if (input.balanceStoresAcrossDrivers !== false) {
         this.rebalanceExtremeStopCounts(bins, input, profiles, receivingMinutes);
@@ -487,7 +598,7 @@ export class PairwiseFleetClusterer {
     const m = items.length;
     const enforceRegion = input.keepSameRegion !== false;
     const balanceStores = input.balanceStoresAcrossDrivers !== false;
-    const useHistory = input.learnFromHistory !== false;
+    const useHabitual = input.preferHabitualDriver !== false;
 
     const capacities = drivers
       .map((d) => this.normalizeCapacityKg(d.truckWeightTons))
@@ -514,14 +625,7 @@ export class PairwiseFleetClusterer {
         const c0i = this.legCost(0, i + 1, input);
         const cj0 = this.legCost(j + 1, 0, input);
         const cij = this.legCost(i + 1, j + 1, input);
-        const roadKm = input.matrixWithDepot.distancesKm[i + 1]?.[j + 1] ?? 0;
-        const penalty = enforceRegion
-          ? this.corridorClassifier.computePairIncompatibilityPenalty(
-              profiles[i],
-              profiles[j],
-              roadKm
-            )
-          : 0;
+        const penalty = this.getPairRegionalPenalty(i, j, input, profiles);
         if (enforceRegion && penalty > STRICT_PURE_CORRIDOR_MAX_PENALTY) {
           continue;
         }
@@ -531,18 +635,16 @@ export class PairwiseFleetClusterer {
             ? 32
             : 0;
         const sameHabitualBonus =
-          useHistory &&
+          useHabitual &&
           items[i].habitualDriverId &&
           items[i].habitualDriverId === items[j].habitualDriverId
-            ? 16
+            ? 24
             : 0;
-        const historyAffinity =
-          useHistory && input.historicalCoOccurrence
-            ? input.historicalCoOccurrence.getPairAffinity(
-                items[i].storeId,
-                items[j].storeId
-              )
-            : 0;
+        const historyAffinity = this.getHistoricalPairAffinity(
+          items[i].storeId,
+          items[j].storeId,
+          input
+        );
         const historyBonus = historyAffinity * 48;
 
         let timeOrderBonus = 0;
@@ -773,7 +875,7 @@ export class PairwiseFleetClusterer {
         let bestAffinity = Number.NEGATIVE_INFINITY;
 
         for (const bin of emptyFittingBins) {
-          const habitualMatches = useHistory
+          const habitualMatches = useHabitual
             ? cluster.nodes.filter(
                 (idx) =>
                   bin.driverId && items[idx].habitualDriverId === bin.driverId
@@ -781,7 +883,7 @@ export class PairwiseFleetClusterer {
             : 0;
           const capSlackScore =
             -Math.abs(bin.capacityKg - cluster.weightKg) * 0.0001;
-          const affinity = habitualMatches * 35 + capSlackScore;
+          const affinity = habitualMatches * 65 + capSlackScore;
           if (affinity > bestAffinity) {
             bestAffinity = affinity;
             bestBin = bin;
@@ -993,7 +1095,8 @@ export class PairwiseFleetClusterer {
     input: FleetClusteringInput,
     profiles: ReadonlyArray<StoreCorridorProfile>,
     receivingMinutes: ReadonlyArray<number | null>,
-    effort: ThinkingEffortLevel
+    effort: ThinkingEffortLevel,
+    deadlineMs: number
   ): void {
     const { items } = input;
     if (bins.length < 2) return;
@@ -1005,7 +1108,7 @@ export class PairwiseFleetClusterer {
     let improved = true;
     let guard = 0;
 
-    while (improved && guard < maxGuard) {
+    while (improved && guard < maxGuard && Date.now() < deadlineMs) {
       improved = false;
       guard += 1;
 
@@ -1371,12 +1474,7 @@ export class PairwiseFleetClusterer {
     let maxPenalty = 0;
     for (const a of nodesA) {
       for (const b of nodesB) {
-        const roadKm = input.matrixWithDepot.distancesKm[a + 1]?.[b + 1] ?? 0;
-        const p = this.corridorClassifier.computePairIncompatibilityPenalty(
-          profiles[a],
-          profiles[b],
-          roadKm
-        );
+        const p = this.getPairRegionalPenalty(a, b, input, profiles);
         if (p > maxPenalty) maxPenalty = p;
       }
     }
@@ -1399,21 +1497,27 @@ export class PairwiseFleetClusterer {
     cost += this.computeWorkloadBalancePenalty(route.length, input);
     cost += this.computeRouteTimeWindowPenalty(route, input, receivingMinutes);
 
-    if (input.learnFromHistory !== false) {
+    if (input.preferHabitualDriver !== false && driverId) {
       for (const idx of route) {
         const habitual = input.items[idx].habitualDriverId;
-        if (habitual && driverId && habitual === driverId) {
-          cost -= 20;
+        if (habitual && habitual === driverId) {
+          cost -= 42;
         }
       }
+    }
 
-      if (input.historicalCoOccurrence && route.length >= 2) {
+    if (input.learnFromHistory !== false) {
+      if (
+        (input.historicalCoOccurrence || input.historicalPairAffinities) &&
+        route.length >= 2
+      ) {
         let coAffinitySum = 0;
         for (let i = 0; i < route.length - 1; i += 1) {
           for (let j = i + 1; j < route.length; j += 1) {
-            coAffinitySum += input.historicalCoOccurrence.getPairAffinity(
+            coAffinitySum += this.getHistoricalPairAffinity(
               input.items[route[i]].storeId,
-              input.items[route[j]].storeId
+              input.items[route[j]].storeId,
+              input
             );
           }
         }
@@ -1528,13 +1632,11 @@ export class PairwiseFleetClusterer {
 
     for (let i = 0; i < route.length; i += 1) {
       for (let j = i + 1; j < route.length; j += 1) {
-        const a = route[i];
-        const b = route[j];
-        const roadKm = input.matrixWithDepot.distancesKm[a + 1]?.[b + 1] ?? 0;
-        const p = this.corridorClassifier.computePairIncompatibilityPenalty(
-          profiles[a],
-          profiles[b],
-          roadKm
+        const p = this.getPairRegionalPenalty(
+          route[i],
+          route[j],
+          input,
+          profiles
         );
         if (p > maxPairPenalty) maxPairPenalty = p;
         if (j === i + 1) adjacentPenaltySum += p;
