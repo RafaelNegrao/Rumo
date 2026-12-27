@@ -1,8 +1,11 @@
+import { OptimizationPriority } from '../../core/events/AppEvents';
 import { Waypoint } from '../models/Waypoint';
 
 export interface OptimizationContext {
   truckWeightTons?: number;
   hasFixedOrigin?: boolean;
+  priority?: OptimizationPriority;
+  respectReceivingHours?: boolean;
 }
 
 export interface OptimizationResult {

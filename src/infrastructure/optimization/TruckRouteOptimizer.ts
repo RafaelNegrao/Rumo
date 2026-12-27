@@ -1,22 +1,25 @@
 import {
   IRouteOptimizer,
+  OptimizationContext,
   OptimizationResult,
 } from '../../domain/interfaces/IRouteOptimizer';
 import { Waypoint } from '../../domain/models/Waypoint';
 
-const ORDER_VIOLATION_PENALTY_KM = 15;
+const ORDER_VIOLATION_PENALTY_KM = 24;
 
 export class TruckRouteOptimizer implements IRouteOptimizer {
   public async optimize(
-    waypoints: ReadonlyArray<Waypoint>
+    waypoints: ReadonlyArray<Waypoint>,
+    context?: OptimizationContext
   ): Promise<OptimizationResult> {
     if (waypoints.length <= 2) {
       return { orderedWaypoints: [...waypoints], distanceSavedKm: 0 };
     }
 
+    const respectHours = context?.respectReceivingHours !== false;
     const originalDistance = this.calculateTotalDistance(waypoints);
-    const initialOrder = this.buildInitialOrder(waypoints);
-    const refinedOrder = this.applyTwoOptRefinement(initialOrder);
+    const initialOrder = this.buildInitialOrder(waypoints, respectHours);
+    const refinedOrder = this.applyTwoOptRefinement(initialOrder, respectHours);
     const optimizedDistance = this.calculateTotalDistance(refinedOrder);
 
     return {
@@ -25,13 +28,16 @@ export class TruckRouteOptimizer implements IRouteOptimizer {
     };
   }
 
-  private buildInitialOrder(waypoints: ReadonlyArray<Waypoint>): Waypoint[] {
+  private buildInitialOrder(
+    waypoints: ReadonlyArray<Waypoint>,
+    respectHours: boolean
+  ): Waypoint[] {
     const ordered: Waypoint[] = [waypoints[0]];
     const unvisited = waypoints.slice(1);
 
     while (unvisited.length > 0) {
       const current = ordered[ordered.length - 1];
-      const bestIndex = this.findBestNextIndex(current, unvisited);
+      const bestIndex = this.findBestNextIndex(current, unvisited, respectHours);
       const [next] = unvisited.splice(bestIndex, 1);
       ordered.push(next);
     }
@@ -39,9 +45,12 @@ export class TruckRouteOptimizer implements IRouteOptimizer {
     return ordered;
   }
 
-  private applyTwoOptRefinement(route: Waypoint[]): Waypoint[] {
+  private applyTwoOptRefinement(
+    route: Waypoint[],
+    respectHours: boolean
+  ): Waypoint[] {
     let best = [...route];
-    let bestCost = this.calculateRouteCost(best);
+    let bestCost = this.calculateRouteCost(best, respectHours);
     let improved = true;
 
     while (improved) {
@@ -49,7 +58,7 @@ export class TruckRouteOptimizer implements IRouteOptimizer {
       for (let i = 1; i < best.length - 1; i++) {
         for (let j = i + 1; j < best.length; j++) {
           const candidate = this.reverseSegment(best, i, j);
-          const candidateCost = this.calculateRouteCost(candidate);
+          const candidateCost = this.calculateRouteCost(candidate, respectHours);
           if (candidateCost < bestCost) {
             best = candidate;
             bestCost = candidateCost;
@@ -72,19 +81,24 @@ export class TruckRouteOptimizer implements IRouteOptimizer {
 
   private findBestNextIndex(
     current: Waypoint,
-    candidates: ReadonlyArray<Waypoint>
+    candidates: ReadonlyArray<Waypoint>,
+    respectHours: boolean
   ): number {
     let bestIndex = 0;
     let bestScore = Number.POSITIVE_INFINITY;
 
-    const earliestRemaining = this.findEarliestReceivingMinutes(candidates);
+    const earliestRemaining = respectHours
+      ? this.findEarliestReceivingMinutes(candidates)
+      : null;
 
     candidates.forEach((candidate, index) => {
       const distance = current.coordinate.distanceKmTo(candidate.coordinate);
-      const timePenalty = this.calculateReceivingDelayPenalty(
-        candidate.receivingStartMinutes,
-        earliestRemaining
-      );
+      const timePenalty = respectHours
+        ? this.calculateReceivingDelayPenalty(
+            candidate.receivingStartMinutes,
+            earliestRemaining
+          )
+        : 0;
       const score = distance + timePenalty;
       if (score < bestScore) {
         bestScore = score;
@@ -117,8 +131,12 @@ export class TruckRouteOptimizer implements IRouteOptimizer {
     return diffHours * ORDER_VIOLATION_PENALTY_KM;
   }
 
-  private calculateRouteCost(waypoints: ReadonlyArray<Waypoint>): number {
+  private calculateRouteCost(
+    waypoints: ReadonlyArray<Waypoint>,
+    respectHours: boolean
+  ): number {
     let cost = this.calculateTotalDistance(waypoints);
+    if (!respectHours) return cost;
 
     for (let i = 1; i < waypoints.length - 1; i++) {
       const a = waypoints[i].receivingStartMinutes;

@@ -1,3 +1,4 @@
+import { OptimizationPriority } from '../../core/events/AppEvents';
 import { Coordinate } from '../models/Coordinate';
 import { TruckProfile } from '../models/TruckProfile';
 import { Waypoint } from '../models/Waypoint';
@@ -30,12 +31,14 @@ export interface PairwiseMatrix {
   readonly size: number;
   readonly distancesKm: ReadonlyArray<ReadonlyArray<number>>;
   readonly durationsMinutes: ReadonlyArray<ReadonlyArray<number>>;
+  readonly trafficLights?: ReadonlyArray<ReadonlyArray<number>>;
 }
 
 export interface RouteCalculationOptions {
   departureMinutes?: number;
   unloadingMinutesPerStore?: number;
   fetchExactTrafficLights?: boolean;
+  priority?: OptimizationPriority;
 }
 
 export interface IRoutingProvider {

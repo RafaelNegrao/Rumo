@@ -52,15 +52,16 @@ export class HistoricalCoOccurrenceAnalyzer {
 
     const getPairAffinity = (storeIdA: string, storeIdB: string): number => {
       const count = getPairCount(storeIdA, storeIdB);
-      if (count < 2) return 0;
+      if (count < 1) return 0;
       const minFreq = Math.min(
         storeFreq.get(storeIdA) ?? count,
         storeFreq.get(storeIdB) ?? count
       );
       if (minFreq <= 0) return 0;
       const ratio = count / minFreq;
-      // Scales smoothly with both consistency (ratio) and frequency (log2)
-      return Number((ratio * Math.min(2.5, Math.log2(1 + count))).toFixed(3));
+      // Scales smoothly from 1 saved occurrence up to frequent recurring pairs
+      const frequencyBoost = count === 1 ? 0.85 : Math.min(2.6, Math.log2(1 + count));
+      return Number((ratio * frequencyBoost).toFixed(3));
     };
 
     const getTopPartners = (
@@ -77,7 +78,7 @@ export class HistoricalCoOccurrenceAnalyzer {
         if (!allowedStoreIds.has(otherId)) return;
         const count = getPairCount(storeId, otherId);
         const affinity = getPairAffinity(storeId, otherId);
-        if (count >= 2 && affinity > 0) {
+        if (count >= 1 && affinity > 0) {
           ranked.push({ storeId: otherId, count, affinity });
         }
       });

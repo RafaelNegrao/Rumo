@@ -44,12 +44,14 @@ interface FleetAiPayload {
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 
 const THINKING_BUDGET_BY_LEVEL: Record<ThinkingEffortLevel, number> = {
-  1: 256,
-  2: 1024,
+  1: 0,
+  2: 512,
   3: 2048,
   4: 4096,
   5: 8192,
 };
+
+const MAX_FLEET_AI_ITEMS = 95;
 
 export class GeminiRouteOptimizer implements IRouteOptimizer, IFleetOptimizer {
   private readonly groqClient = new GroqJsonClient();
@@ -73,7 +75,7 @@ export class GeminiRouteOptimizer implements IRouteOptimizer, IFleetOptimizer {
       return { orderedWaypoints: [...waypoints], distanceSavedKm: 0 };
     }
 
-    if (!this.fallbackChain.hasAnyProvider()) {
+    if (!this.fallbackChain.hasAnyProvider() || this.thinkingEffort === 1) {
       return this.fallbackOptimizer.optimize(waypoints, context);
     }
 
@@ -114,13 +116,17 @@ export class GeminiRouteOptimizer implements IRouteOptimizer, IFleetOptimizer {
       };
     }
 
-    let candidateAssignments: FleetRowAssignment[] | null = null;
+    const effort = options?.thinkingEffort ?? this.thinkingEffort;
+    this.thinkingEffort = effort;
 
+    let candidateAssignments: FleetRowAssignment[] | null = null;
     let usedGeminiOrder = false;
 
-    // For large 55+ item fleets, PairwiseFleetClusterer handles exact regional clustering directly
-    // without risking large-JSON LLM timeouts or token rate limits
-    if (this.fallbackChain.hasAnyProvider() && items.length <= 55) {
+    if (
+      effort >= 2 &&
+      this.fallbackChain.hasAnyProvider() &&
+      items.length <= MAX_FLEET_AI_ITEMS
+    ) {
       try {
         const prompt = this.buildFleetPrompt(drivers, items, options);
         const parsed = await this.callAiJson<FleetAiPayload>(prompt);
@@ -136,7 +142,11 @@ export class GeminiRouteOptimizer implements IRouteOptimizer, IFleetOptimizer {
     }
 
     if (!candidateAssignments) {
-      candidateAssignments = this.buildCapacityBalancedAssignments(drivers, items);
+      candidateAssignments = this.buildCapacityBalancedAssignments(
+        drivers,
+        items,
+        options
+      );
     }
 
     const balanced = this.enforceCapacityLimits(
@@ -152,7 +162,8 @@ export class GeminiRouteOptimizer implements IRouteOptimizer, IFleetOptimizer {
     const ordered = await this.optimizeOrderWithinEachDriver(
       drivers,
       items,
-      balanced
+      balanced,
+      options
     );
 
     return { assignments: ordered };
@@ -209,7 +220,14 @@ export class GeminiRouteOptimizer implements IRouteOptimizer, IFleetOptimizer {
         : prompt;
 
     const controller = new AbortController();
-    const timeoutMs = this.thinkingEffort >= 4 ? 12000 : 8000;
+    const timeoutByLevel: Record<ThinkingEffortLevel, number> = {
+      1: 5000,
+      2: 8000,
+      3: 10500,
+      4: 13500,
+      5: 16500,
+    };
+    const timeoutMs = timeoutByLevel[this.thinkingEffort] ?? 10500;
     const timer = window.setTimeout(() => controller.abort(), timeoutMs);
 
     try {
@@ -247,15 +265,21 @@ export class GeminiRouteOptimizer implements IRouteOptimizer, IFleetOptimizer {
     const currentTime = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
     const priority = options?.priority ?? 'balanced';
     const keepSameRegion = options?.keepSameRegion !== false;
+    const balanceStores = options?.balanceStoresAcrossDrivers !== false;
     const respectReceivingHours = options?.respectReceivingHours !== false;
     const learnFromHistory = options?.learnFromHistory !== false;
 
     const priorityDescriptions: Record<string, string> = {
-      balanced: 'Melhor rota geral (equilíbrio entre diesel, tempo e semáforos)',
-      shortest: 'Menor distância total (km)',
-      cheapest: 'Menor custo de diesel (R$)',
-      'fewest-lights': 'Menos semáforos e menos para-e-anda',
-      fastest: 'Menor tempo total de operação',
+      balanced:
+        'MELHOR ROTA EQUILIBRADA (equilíbrio entre diesel, tempo, semáforos e janela)',
+      shortest:
+        'MENOR DISTÂNCIA FÍSICA EM KM (priorize o caminho geograficamente mais curto, mesmo em vias urbanas)',
+      cheapest:
+        'MENOR CUSTO DE DIESEL EM R$ (evite desvios longos e evite para-e-anda pesado que gasta diesel)',
+      'fewest-lights':
+        'MENOS SEMÁFOROS / FARÓIS (priorize fortemente rodovias, marginais expressas e anéis viários evitando cruzar avenidas urbanas com muitos semáforos)',
+      fastest:
+        'MENOR TEMPO TOTAL DE OPERAÇÃO (priorize vias de alta velocidade e zero tempo parado esperando abertura)',
     };
 
     const vehicleSpecs = drivers.map((d) => ({
@@ -302,20 +326,24 @@ export class GeminiRouteOptimizer implements IRouteOptimizer, IFleetOptimizer {
       };
     });
 
-    const avgStops = (items.length / Math.max(1, drivers.length)).toFixed(1);
+    const avgNum = items.length / Math.max(1, drivers.length);
+    const minTarget = Math.max(1, Math.floor(avgNum) - 1);
+    const maxTarget = Math.ceil(avgNum) + 1;
     const rules: string[] = [
       '1. CAPACIDADE DE CARGA (OBRIGATÓRIA): a soma de "pesoKg" em cada veículo NÃO pode ultrapassar "capacidadeMaximaKg".',
-      `2. PRIORIDADE PRINCIPAL DO MENU: ${priorityDescriptions[priority] ?? priorityDescriptions.balanced}.`,
+      `2. PRIORIDADE PRINCIPAL SELECIONADA NO MENU: ${priorityDescriptions[priority] ?? priorityDescriptions.balanced}.`,
       keepSameRegion
-        ? '3. COESÃO REGIONAL E CORREDOR RODOVIÁRIO (CRÍTICA): mantenha cada veículo ESTRITAMENTE na mesma "regiaoCorredor". NUNCA misture Litoral (Ubatuba, Caraguá, Santos) com Interior/Vale do Paraíba (Campinas, Taubaté, Guaratinguetá, Bragança), e NUNCA misture corredores rodoviários opostos (ex.: Fernão Dias com Dutra). Só una corredores vizinhos compatíveis se houver menos veículos do que regiões.'
-        : '3. FLEXIBILIDADE REGIONAL: otimize livremente pela menor distância/custo mesmo cruzando fronteiras regionais se compensar.',
-      `4. BALANCEAMENTO DE CARGA E ENTREGAS: média esperada de ~${avgStops} paradas/veículo. Evite ao máximo extremos (ex.: um carro com 8 entregas e outro da mesma região com apenas 1 entrega); equilibre a quantidade de paradas e o peso entre os veículos compatíveis SEM violar a regra regional.`,
+        ? '3. MANTER NA MESMA REGIÃO (ATIVO — CRÍTICO): mantenha cada veículo ESTRITAMENTE na mesma "regiaoCorredor". NUNCA misture Litoral (Ubatuba, Caraguá, Santos) com Interior/Vale do Paraíba (Campinas, Taubaté, Guaratinguetá, Bragança), e NUNCA misture corredores rodoviários opostos.'
+        : '3. MANTER NA MESMA REGIÃO (DESATIVADO): ignore barreiras regionais e agrupe livremente pelo melhor ganho de distância/tempo/custo global.',
+      balanceStores
+        ? `4. BALANCEAR LOJAS POR MOTORISTA (ATIVO — OBRIGATÓRIO): média de ${avgNum.toFixed(1)} lojas/motorista (faixa alvo: ${minTarget} a ${maxTarget} lojas por carro). PROIBIDO concentrar muitas lojas leves em um motorista (ex.: 12–15 lojas) deixando outro com apenas 1 ou 2 lojas; divida corredores grandes equilibradamente entre os motoristas.`
+        : '4. BALANCEAR LOJAS POR MOTORISTA (DESATIVADO): permitido concentrar várias lojas leves no mesmo caminhão se isso reduzir a quilometragem/custo total dentro do limite de peso.',
       respectReceivingHours
-        ? '5. HORÁRIO DE ABERTURA DAS LOJAS (ATIVO): dentro de cada veículo, atenda PRIMEIRO as lojas com "recebeAPartirDas" mais cedo (ex.: 06:00 → 06:30 → 08:00) e evite chegada antes da abertura.'
-        : '5. HORÁRIO DE ABERTURA: ignorar janelas de recebimento nesta otimização.',
+        ? '5. RESPEITAR HORÁRIO DAS LOJAS (ATIVO — OBRIGATÓRIO): dentro de cada veículo, ordene estritamente para atender PRIMEIRO quem abre mais cedo (ex.: 05:30 → 06:30 → 08:00) evitando espera e inversões de horário.'
+        : '5. RESPEITAR HORÁRIO DAS LOJAS (DESATIVADO): ignore completamente o horário de abertura das lojas; ordene apenas pela melhor progressão geográfica/viária.',
       learnFromHistory
-        ? '6. APRENDIZADO COM O HISTÓRICO (ATIVO): considere fortemente "paresFrequentesNoHistorico" (lojas que costumam ir juntas no mesmo caminhão) e "motoristaHabitualId" como candidatas naturais a permanecerem no mesmo veículo.'
-        : '6. HISTÓRICO: não utilizar histórico anterior nesta montagem.',
+        ? '6. APRENDER COM O HISTÓRICO (ATIVO): priorize fortemente manter juntos os "paresFrequentesNoHistorico" e atribuir ao "motoristaHabitualId" quando compatível.'
+        : '6. APRENDER COM O HISTÓRICO (DESATIVADO): ignore completamente histórico anterior ou motoristas habituais.',
       '7. SEQUÊNCIA CONTÍNUA: dentro de cada veículo, ordene as paradas sem zigue-zague. Cada "itemId" deve aparecer EXATAMENTE UMA VEZ.',
     ];
 
@@ -338,23 +366,45 @@ export class GeminiRouteOptimizer implements IRouteOptimizer, IFleetOptimizer {
     const stops = waypoints.slice(1);
     const now = new Date();
     const currentTime = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    const priority = context?.priority ?? 'balanced';
+    const respectHours = context?.respectReceivingHours !== false;
+
+    const priorityInstruction: Record<string, string> = {
+      balanced:
+        'PRIORIDADE: Melhor equilíbrio geral entre custo de diesel, tempo total e fluidez viária.',
+      shortest:
+        'PRIORIDADE ESTRITA: Menor distância total em KM (minimize ao máximo a quilometragem física percorrida).',
+      cheapest:
+        'PRIORIDADE ESTRITA: Menor gasto de diesel em R$ (evite quilometragem extra e evite para-e-anda pesado).',
+      'fewest-lights':
+        'PRIORIDADE ESTRITA: Menos semáforos/faróis (prefira conexões por rodovias, marginais e vias expressas evitando cruzar centros urbanos semaforizados).',
+      fastest:
+        'PRIORIDADE ESTRITA: Menor tempo total de percurso e operação (prefira vias rápidas e evite espera).',
+    };
+
+    const hoursInstruction = respectHours
+      ? 'REGRA DE HORÁRIO (ATIVA): respeite rigorosamente "recebeAPartirDas", visitando PRIMEIRO as lojas que abrem mais cedo (ex.: 05:30 antes de 07:00 antes de 08:30) para evitar espera e inversões.'
+      : 'REGRA DE HORÁRIO (DESATIVADA): IGNORE horários de abertura das lojas; ordene puramente pela prioridade geográfica/viária.';
 
     const stopDescriptions = stops.map((wp) => ({
       id: wp.id,
       nome: wp.label,
       lat: Number(wp.coordinate.lat.toFixed(5)),
       lng: Number(wp.coordinate.lng.toFixed(5)),
-      recebeAPartirDas: this.formatMinutes(wp.receivingStartMinutes),
+      ...(respectHours
+        ? { recebeAPartirDas: this.formatMinutes(wp.receivingStartMinutes) }
+        : {}),
       distanciaDaOrigemKm: Number(
         origin.coordinate.distanceKmTo(wp.coordinate).toFixed(2)
       ),
     }));
 
     return [
-      'Você é um motor de roteirização de caminhões no Brasil.',
+      'Você é um motor especialista de roteirização de caminhões no Brasil.',
       `Horário de referência (trânsito): ${currentTime} | Capacidade: ${this.normalizeCapacityKg(context?.truckWeightTons ?? 23)} kg.`,
       `Origem fixa: ${origin.label} (${origin.coordinate.lat.toFixed(5)}, ${origin.coordinate.lng.toFixed(5)}).`,
-      'Ordene as paradas priorizando: horário de recebimento, fluxo por vias expressas com MENOS SEMÁFOROS (faróis) e menos conversões críticas para caminhão, menor consumo de diesel no para-e-anda e menor tempo total.',
+      priorityInstruction[priority] ?? priorityInstruction.balanced,
+      hoursInstruction,
       `Paradas: ${JSON.stringify(stopDescriptions)}`,
       'Retorne APENAS JSON puro no formato: {"orderedIds":["id1","id2"]}',
     ].join('\n');
@@ -417,8 +467,12 @@ export class GeminiRouteOptimizer implements IRouteOptimizer, IFleetOptimizer {
 
   private buildCapacityBalancedAssignments(
     drivers: ReadonlyArray<FleetDriverInput>,
-    items: ReadonlyArray<FleetDeliveryItemInput>
+    items: ReadonlyArray<FleetDeliveryItemInput>,
+    options?: FleetOptimizationOptions
   ): FleetRowAssignment[] {
+    const useHistory = options?.learnFromHistory !== false;
+    const balanceStores = options?.balanceStoresAcrossDrivers !== false;
+    const avgStops = items.length / Math.max(1, drivers.length);
     const bins = drivers.map((driver) => ({
       rowId: driver.rowId,
       driverId: driver.driverId ?? null,
@@ -430,7 +484,6 @@ export class GeminiRouteOptimizer implements IRouteOptimizer, IFleetOptimizer {
       items: [] as FleetDeliveryItemInput[],
     }));
 
-    // Place heavier deliveries first (First-Fit Decreasing with geographic & habitual driver affinity)
     const sortedItems = [...items].sort((a, b) => b.weightKg - a.weightKg);
 
     for (const item of sortedItems) {
@@ -447,12 +500,20 @@ export class GeminiRouteOptimizer implements IRouteOptimizer, IFleetOptimizer {
         const refCoord = this.getBinCentroid(bin) ?? bin.origin;
         const distKm = refCoord ? refCoord.distanceKmTo(itemCoord) : 0;
         const habitualBonus =
-          item.habitualDriverId && bin.driverId === item.habitualDriverId ? -12 : 0;
+          useHistory &&
+          item.habitualDriverId &&
+          bin.driverId === item.habitualDriverId
+            ? -22
+            : 0;
+        const stopCountPenalty = balanceStores
+          ? Math.max(0, bin.items.length - Math.floor(avgStops)) * 28
+          : 0;
         const overloadPenalty =
           bin.usedKg + item.weightKg > bin.capacityKg
             ? (bin.usedKg + item.weightKg - bin.capacityKg) * 0.5
             : 0;
-        const score = distKm + overloadPenalty + habitualBonus;
+        const score =
+          distKm + overloadPenalty + habitualBonus + stopCountPenalty;
         if (score < bestScore) {
           bestScore = score;
           chosen = bin;
@@ -553,8 +614,10 @@ export class GeminiRouteOptimizer implements IRouteOptimizer, IFleetOptimizer {
   private async optimizeOrderWithinEachDriver(
     drivers: ReadonlyArray<FleetDriverInput>,
     items: ReadonlyArray<FleetDeliveryItemInput>,
-    assignments: FleetRowAssignment[]
+    assignments: FleetRowAssignment[],
+    options?: FleetOptimizationOptions
   ): Promise<FleetRowAssignment[]> {
+    const respectHours = options?.respectReceivingHours !== false;
     const itemMap = new Map(items.map((i) => [i.itemId, i]));
     const result: FleetRowAssignment[] = [];
 
@@ -575,7 +638,7 @@ export class GeminiRouteOptimizer implements IRouteOptimizer, IFleetOptimizer {
             item.itemId,
             item.name,
             new Coordinate(item.lat, item.lng),
-            this.parseReceivingMinutes(item.receivingStartTime)
+            respectHours ? this.parseReceivingMinutes(item.receivingStartTime) : null
           )
       );
 
@@ -590,7 +653,10 @@ export class GeminiRouteOptimizer implements IRouteOptimizer, IFleetOptimizer {
           ]
         : stopWaypoints;
 
-      const optimized = await this.fallbackOptimizer.optimize(input);
+      const optimized = await this.fallbackOptimizer.optimize(input, {
+        priority: options?.priority,
+        respectReceivingHours: respectHours,
+      });
       const ordered = driver?.origin
         ? optimized.orderedWaypoints.slice(1)
         : optimized.orderedWaypoints;

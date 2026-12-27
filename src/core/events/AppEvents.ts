@@ -168,6 +168,7 @@ export interface AppEvents {
   'matrix:thinking-effort-changed': { thinkingEffort: ThinkingEffortLevel };
   'matrix:respect-receiving-hours-changed': { respectReceivingHours: boolean };
   'matrix:keep-same-region-changed': { keepSameRegion: boolean };
+  'matrix:balance-stores-changed': { balanceStoresAcrossDrivers: boolean };
   'matrix:learn-from-history-changed': { learnFromHistory: boolean };
   'matrix:endpoints-changed': { startId: string; endId: string };
   'matrix:row-selected': { rowId: string };
@@ -233,6 +234,7 @@ export interface AppEvents {
     thinkingEffort: ThinkingEffortLevel;
     respectReceivingHours: boolean;
     keepSameRegion: boolean;
+    balanceStoresAcrossDrivers: boolean;
     learnFromHistory: boolean;
     isDirty: boolean;
   };

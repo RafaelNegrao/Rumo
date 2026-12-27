@@ -17,6 +17,7 @@ export class OptimizeModalView {
   private thinkingEffort: ThinkingEffortLevel = 3;
   private respectReceivingHours = true;
   private keepSameRegion = true;
+  private balanceStoresAcrossDrivers = true;
   private learnFromHistory = true;
   private dailyOrders: ReadonlyArray<DailyOrderItem> = [];
   private selectedDate = new Date().toISOString().slice(0, 10);
@@ -72,6 +73,7 @@ export class OptimizeModalView {
         thinkingEffort,
         respectReceivingHours,
         keepSameRegion,
+        balanceStoresAcrossDrivers,
         learnFromHistory,
         optimizingRowIds,
       }) => {
@@ -89,6 +91,7 @@ export class OptimizeModalView {
         this.thinkingEffort = thinkingEffort;
         this.respectReceivingHours = respectReceivingHours;
         this.keepSameRegion = keepSameRegion;
+        this.balanceStoresAcrossDrivers = balanceStoresAcrossDrivers;
         this.learnFromHistory = learnFromHistory;
         this.isOptimizing = optimizingRowIds.length > 0;
         if (this.popoverEl) {
@@ -128,10 +131,11 @@ export class OptimizeModalView {
   }
 
   private resolveDefaultVehicleCount(): number {
-    if (this.matrixDriverRowsCount > 0) {
-      return this.matrixDriverRowsCount;
+    const required = this.estimateRequiredVehicles(this.dailyOrders);
+    if (this.dailyOrders.length > 0) {
+      return Math.max(this.matrixDriverRowsCount, required);
     }
-    return this.estimateRequiredVehicles(this.dailyOrders);
+    return this.matrixDriverRowsCount > 0 ? this.matrixDriverRowsCount : required;
   }
 
   private estimateRequiredVehicles(
@@ -317,6 +321,21 @@ export class OptimizeModalView {
             </span>
           </label>
 
+          <label class="optimize-toggle-row" for="modal-balance-stores-toggle">
+            <div class="optimize-toggle-copy">
+              <strong>Balancear lojas por motorista</strong>
+              <span>Equilibra entregas para não deixar muitas em um e 1 em outro</span>
+            </div>
+            <span class="optimize-switch">
+              <input
+                id="modal-balance-stores-toggle"
+                type="checkbox"
+                ${this.balanceStoresAcrossDrivers ? 'checked' : ''}
+              />
+              <span class="optimize-switch-track"></span>
+            </span>
+          </label>
+
           <label class="optimize-toggle-row" for="modal-learn-history-toggle">
             <div class="optimize-toggle-copy">
               <strong>Aprender com o histórico</strong>
@@ -348,8 +367,13 @@ export class OptimizeModalView {
           </div>
 
           <div class="optimize-popover-field">
-            <label class="optimize-popover-label" for="modal-vehicle-count">Quantidade de carros</label>
-            <div class="optimize-cars-stepper">
+            <div class="optimize-cars-head">
+              <label class="optimize-popover-label" for="modal-vehicle-count">Quantidade de carros</label>
+              <span id="modal-min-vehicles-hint" class="optimize-min-vehicles-hint ${hasOrders ? '' : 'is-hidden'}">
+                Mín. recomendado: <strong>${this.estimateRequiredVehicles(this.dailyOrders)}</strong>
+              </span>
+            </div>
+            <div id="modal-cars-stepper" class="optimize-cars-stepper ${hasOrders && this.vehicleCount < this.estimateRequiredVehicles(this.dailyOrders) ? 'is-insufficient' : ''}">
               <button
                 type="button"
                 id="modal-vehicle-dec-btn"
@@ -376,6 +400,22 @@ export class OptimizeModalView {
                 +
               </button>
             </div>
+            <div
+              id="modal-vehicle-warning"
+              class="optimize-vehicle-warning ${hasOrders && this.vehicleCount < this.estimateRequiredVehicles(this.dailyOrders) ? '' : 'is-hidden'}"
+              role="alert"
+            >
+              <span id="modal-vehicle-warning-text">
+                Capacidade insuficiente para ${totalOrdersKg.toLocaleString('pt-BR')} kg. Use pelo menos ${this.estimateRequiredVehicles(this.dailyOrders)} ${this.estimateRequiredVehicles(this.dailyOrders) === 1 ? 'carro' : 'carros'}.
+              </span>
+              <button
+                type="button"
+                id="modal-use-min-vehicles-btn"
+                class="optimize-use-min-btn"
+              >
+                Usar ${this.estimateRequiredVehicles(this.dailyOrders)}
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -385,7 +425,7 @@ export class OptimizeModalView {
           type="button"
           id="modal-organize-orders-btn"
           class="btn-outline optimize-popover-action-btn"
-          ${!hasOrders || this.isOptimizing ? 'disabled' : ''}
+          ${!hasOrders || this.isOptimizing || this.vehicleCount < this.estimateRequiredVehicles(this.dailyOrders) ? 'disabled' : ''}
           title="Distribuir todos os pedidos do dia entre os carros e salvar o itinerário"
         >
           Organizar Pedidos
@@ -491,6 +531,16 @@ export class OptimizeModalView {
       });
 
     this.popoverEl
+      .querySelector<HTMLInputElement>('#modal-balance-stores-toggle')
+      ?.addEventListener('change', (event) => {
+        const checked = (event.currentTarget as HTMLInputElement).checked;
+        this.balanceStoresAcrossDrivers = checked;
+        this.eventBus.emit('matrix:balance-stores-changed', {
+          balanceStoresAcrossDrivers: checked,
+        });
+      });
+
+    this.popoverEl
       .querySelector<HTMLInputElement>('#modal-learn-history-toggle')
       ?.addEventListener('change', (event) => {
         const checked = (event.currentTarget as HTMLInputElement).checked;
@@ -508,6 +558,7 @@ export class OptimizeModalView {
       this.vehicleCount = clamped;
       this.hasCustomVehicleCount = true;
       if (vehicleInput) vehicleInput.value = String(clamped);
+      this.syncVehicleValidationUi();
     };
 
     vehicleInput?.addEventListener('input', () => {
@@ -516,6 +567,7 @@ export class OptimizeModalView {
         this.vehicleCount = value;
         this.hasCustomVehicleCount = true;
       }
+      this.syncVehicleValidationUi();
     });
 
     this.popoverEl
@@ -531,13 +583,18 @@ export class OptimizeModalView {
       });
 
     this.popoverEl
+      .querySelector('#modal-use-min-vehicles-btn')
+      ?.addEventListener('click', () => {
+        setVehicleCount(this.estimateRequiredVehicles(this.dailyOrders));
+      });
+
+    this.popoverEl
       .querySelector('#modal-organize-orders-btn')
       ?.addEventListener('click', () => {
         const count = vehicleInput?.valueAsNumber ?? this.vehicleCount;
-        if (!Number.isSafeInteger(count) || count < 1) {
-          this.eventBus.emit('app:error', {
-            message: 'Informe um número inteiro de carros, no mínimo 1.',
-          });
+        const minRequired = this.estimateRequiredVehicles(this.dailyOrders);
+        if (!Number.isSafeInteger(count) || count < minRequired) {
+          this.syncVehicleValidationUi();
           vehicleInput?.focus();
           return;
         }
@@ -584,6 +641,57 @@ export class OptimizeModalView {
     );
     if (vehicleInput && !this.hasCustomVehicleCount) {
       vehicleInput.value = String(this.vehicleCount);
+    }
+    this.syncVehicleValidationUi();
+  }
+
+  private syncVehicleValidationUi(): void {
+    if (!this.popoverEl) return;
+    const hasOrders = this.dailyOrders.length > 0;
+    const totalOrdersKg = this.dailyOrders.reduce(
+      (sum, item) => sum + item.weightKg,
+      0
+    );
+    const minRequired = this.estimateRequiredVehicles(this.dailyOrders);
+    const vehicleInput = this.popoverEl.querySelector<HTMLInputElement>(
+      '#modal-vehicle-count'
+    );
+    const rawCount = vehicleInput?.valueAsNumber ?? this.vehicleCount;
+    const isInvalidCount = !Number.isSafeInteger(rawCount) || rawCount < 1;
+    const isInsufficient = hasOrders && (isInvalidCount || rawCount < minRequired);
+
+    const minHintEl = this.popoverEl.querySelector('#modal-min-vehicles-hint');
+    if (minHintEl) {
+      minHintEl.classList.toggle('is-hidden', !hasOrders);
+      minHintEl.innerHTML = `Mín. recomendado: <strong>${minRequired}</strong>`;
+    }
+
+    const stepperEl = this.popoverEl.querySelector('#modal-cars-stepper');
+    stepperEl?.classList.toggle('is-insufficient', isInsufficient);
+
+    const warningEl = this.popoverEl.querySelector('#modal-vehicle-warning');
+    warningEl?.classList.toggle('is-hidden', !isInsufficient);
+
+    const warningTextEl = this.popoverEl.querySelector(
+      '#modal-vehicle-warning-text'
+    );
+    if (warningTextEl) {
+      warningTextEl.textContent = `Capacidade insuficiente para ${totalOrdersKg.toLocaleString('pt-BR')} kg. Use pelo menos ${minRequired} ${minRequired === 1 ? 'carro' : 'carros'}.`;
+    }
+
+    const useMinBtn = this.popoverEl.querySelector('#modal-use-min-vehicles-btn');
+    if (useMinBtn) {
+      useMinBtn.textContent = `Usar ${minRequired}`;
+    }
+
+    const ordersBtn = this.popoverEl.querySelector<HTMLButtonElement>(
+      '#modal-organize-orders-btn'
+    );
+    if (ordersBtn) {
+      ordersBtn.disabled = !hasOrders || this.isOptimizing || isInsufficient;
+      ordersBtn.title = isInsufficient
+        ? `Selecione pelo menos ${minRequired} carros para atender ${totalOrdersKg.toLocaleString('pt-BR')} kg`
+        : 'Distribuir todos os pedidos do dia entre os carros e salvar o itinerário';
     }
   }
 }

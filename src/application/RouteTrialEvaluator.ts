@@ -1,6 +1,7 @@
 import { OptimizationPriority, RouteTrialEntry } from '../core/events/AppEvents';
 
-const BALANCED_TIME_WEIGHT_PER_MINUTE = 0.12;
+const BALANCED_TIME_WEIGHT_PER_MINUTE = 0.32;
+const BALANCED_LIGHTS_WEIGHT = 0.22;
 const SCORE_TIE_EPSILON = 0.05;
 
 export class RouteTrialEvaluator {
@@ -33,31 +34,36 @@ export class RouteTrialEvaluator {
       case 'shortest':
         return (
           trial.totalDistanceKm +
-          waitMinutes * 0.12 +
-          inversionMinutes * 0.18
+          waitMinutes * 0.75 +
+          inversionMinutes * 0.95
         );
       case 'cheapest':
         return (
           trial.estimatedDieselCost +
-          waitMinutes * 0.25 +
-          inversionMinutes * 0.22
+          waitMinutes * 0.85 +
+          inversionMinutes * 1.05
         );
       case 'fewest-lights':
         return (
-          trial.estimatedTrafficLights +
-          trial.totalDistanceKm * 0.01 +
-          waitMinutes * 0.35 +
-          inversionMinutes * 0.25
+          trial.estimatedTrafficLights * 2.5 +
+          trial.totalDistanceKm * 0.015 +
+          waitMinutes * 0.95 +
+          inversionMinutes * 1.15
         );
       case 'fastest':
-        return trial.estimatedDurationMinutes + inversionMinutes * 0.3;
+        return (
+          trial.estimatedDurationMinutes +
+          waitMinutes * 0.35 +
+          inversionMinutes * 1.25
+        );
       case 'balanced':
       default:
         return (
           trial.estimatedDieselCost +
           trial.estimatedDurationMinutes * BALANCED_TIME_WEIGHT_PER_MINUTE +
-          waitMinutes * 0.73 +
-          inversionMinutes * 0.28
+          trial.estimatedTrafficLights * BALANCED_LIGHTS_WEIGHT +
+          waitMinutes * 0.85 +
+          inversionMinutes * 1.15
         );
     }
   }

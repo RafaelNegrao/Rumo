@@ -1,3 +1,4 @@
+import { OptimizationPriority } from '../../core/events/AppEvents';
 import {
   IRoutingProvider,
   PairwiseMatrix,
@@ -67,9 +68,9 @@ interface UrbanFrictionStats {
 
 const OSRM_BASE_URL = 'https://router.project-osrm.org/route/v1/driving';
 const OSRM_TABLE_BASE_URL = 'https://router.project-osrm.org/table/v1/driving';
-const OSRM_MAX_TABLE_WAYPOINTS = 85;
+const OSRM_MAX_TABLE_WAYPOINTS = 98;
 const OSRM_ROUTE_TIMEOUT_MS = 3800;
-const OSRM_TABLE_TIMEOUT_MS = 4500;
+const OSRM_TABLE_TIMEOUT_MS = 6500;
 const MAX_CONCURRENT_OSRM = 4;
 const URBAN_ROAD_DETOUR_FACTOR = 1.28;
 const FALLBACK_AVERAGE_SPEED_KMH = 45;
@@ -103,7 +104,8 @@ export class OsrmRoutingProvider implements IRoutingProvider {
       return this.buildFallbackRoute(waypoints, truckProfile);
     }
 
-    const cacheKey = `${waypoints.map((w) => `${w.coordinate.lat.toFixed(5)},${w.coordinate.lng.toFixed(5)}`).join('|')}::${truckProfile.weightTons.toFixed(2)}::${Boolean(options?.fetchExactTrafficLights)}`;
+    const priorityKey = options?.priority ?? 'balanced';
+    const cacheKey = `${waypoints.map((w) => `${w.coordinate.lat.toFixed(5)},${w.coordinate.lng.toFixed(5)}`).join('|')}::${truckProfile.weightTons.toFixed(2)}::${Boolean(options?.fetchExactTrafficLights)}::${priorityKey}`;
     const cached = this.routeCache.get(cacheKey);
     if (cached) {
       return cached;
@@ -149,7 +151,12 @@ export class OsrmRoutingProvider implements IRoutingProvider {
   ): Promise<PairwiseMatrix> {
     const size = waypoints.length;
     if (size === 0) {
-      return { size: 0, distancesKm: [], durationsMinutes: [] };
+      return {
+        size: 0,
+        distancesKm: [],
+        durationsMinutes: [],
+        trafficLights: [],
+      };
     }
 
     if (size <= OSRM_MAX_TABLE_WAYPOINTS && Date.now() >= this.osrmCooldownUntil) {
@@ -209,6 +216,9 @@ export class OsrmRoutingProvider implements IRoutingProvider {
     const durationsMinutes: number[][] = Array.from({ length: size }, () =>
       new Array<number>(size).fill(0)
     );
+    const trafficLights: number[][] = Array.from({ length: size }, () =>
+      new Array<number>(size).fill(0)
+    );
 
     for (let i = 0; i < size; i += 1) {
       for (let j = 0; j < size; j += 1) {
@@ -217,19 +227,56 @@ export class OsrmRoutingProvider implements IRoutingProvider {
         const rawDistMeters = data.distances?.[i]?.[j] ?? null;
         const rawDurSeconds = data.durations[i]?.[j] ?? null;
 
-        distancesKm[i][j] =
+        const km =
           rawDistMeters !== null && Number.isFinite(rawDistMeters)
             ? rawDistMeters / 1000
             : fallback.distancesKm[i][j];
 
-        durationsMinutes[i][j] =
+        const rawCarMinutes =
           rawDurSeconds !== null && Number.isFinite(rawDurSeconds)
-            ? (rawDurSeconds / 60) * durationMultiplier
+            ? rawDurSeconds / 60
+            : null;
+
+        distancesKm[i][j] = km;
+        durationsMinutes[i][j] =
+          rawCarMinutes !== null
+            ? rawCarMinutes * durationMultiplier
             : fallback.durationsMinutes[i][j];
+
+        trafficLights[i][j] =
+          rawCarMinutes !== null && km > 0.05
+            ? this.estimateSignalsFromCarSpeed(km, rawCarMinutes)
+            : (fallback.trafficLights?.[i]?.[j] ?? 0);
       }
     }
 
-    return { size, distancesKm, durationsMinutes };
+    return { size, distancesKm, durationsMinutes, trafficLights };
+  }
+
+  private estimateSignalsFromCarSpeed(
+    roadKm: number,
+    rawCarMinutes: number
+  ): number {
+    const carSpeedKmh =
+      rawCarMinutes > 0.05 ? roadKm / (rawCarMinutes / 60) : 35;
+
+    // Pure highway / expressway leg (e.g. Bandeirantes, Dutra, Rodoanel) — only ramp terminals
+    if (carSpeedKmh >= 68) {
+      return Math.max(0, Math.round(Math.min(3, roadKm * 0.035)));
+    }
+    // Fast arterial / mixed highway + urban access
+    if (carSpeedKmh >= 52) {
+      const urbanFraction = (68 - carSpeedKmh) / 16;
+      return Math.max(1, Math.round(roadKm * (0.06 + urbanFraction * 0.28)));
+    }
+    // Urban avenues (32–52 km/h)
+    if (carSpeedKmh >= 32) {
+      const density = 0.42 + ((52 - carSpeedKmh) / 20) * 0.85;
+      return Math.max(1, Math.round(roadKm * density));
+    }
+    // Dense congested downtown stop-and-go (< 32 km/h)
+    const slowDelayMin = Math.max(0, rawCarMinutes - (roadKm / 38) * 60);
+    return Math.max(1, Math.round(roadKm * 1.45 + slowDelayMin * 0.9));
   }
 
   private buildFallbackPairwiseMatrix(
@@ -240,26 +287,66 @@ export class OsrmRoutingProvider implements IRoutingProvider {
     const durationMultiplier =
       truckProfile.getTruckDurationMultiplier() * this.getRushHourMultiplier();
 
+    const metroRef = waypoints[0]?.coordinate ?? new Coordinate(-23.5505, -46.6333);
+
     const distancesKm: number[][] = Array.from({ length: size }, () =>
       new Array<number>(size).fill(0)
     );
     const durationsMinutes: number[][] = Array.from({ length: size }, () =>
       new Array<number>(size).fill(0)
     );
+    const trafficLights: number[][] = Array.from({ length: size }, () =>
+      new Array<number>(size).fill(0)
+    );
 
     for (let i = 0; i < size; i += 1) {
       for (let j = 0; j < size; j += 1) {
         if (i === j) continue;
-        const roadKm =
-          waypoints[i].coordinate.distanceKmTo(waypoints[j].coordinate) *
-          URBAN_ROAD_DETOUR_FACTOR;
-        const baseMinutes = (roadKm / FALLBACK_AVERAGE_SPEED_KMH) * 60;
+        const cA = waypoints[i].coordinate;
+        const cB = waypoints[j].coordinate;
+        const straightKm = cA.distanceKmTo(cB);
+        const midCoord = new Coordinate(
+          (cA.lat + cB.lat) / 2,
+          (cA.lng + cB.lng) / 2
+        );
+        const distMidToCore = midCoord.distanceKmTo(metroRef);
+
+        // Urban core crossings have tighter grid detour, slower speed, and high traffic-light density,
+        // while intercity / ring-road legs use expressways with higher speed and very few traffic lights
+        let detourFactor = URBAN_ROAD_DETOUR_FACTOR;
+        let baseSpeedKmh = FALLBACK_AVERAGE_SPEED_KMH;
+        let lightsPerKm = 0.55;
+
+        if (straightKm >= 34 || distMidToCore >= 36) {
+          detourFactor = 1.21;
+          baseSpeedKmh = 72;
+          lightsPerKm = 0.08;
+        } else if (distMidToCore <= 15 && straightKm <= 18) {
+          detourFactor = 1.34;
+          baseSpeedKmh = 27;
+          lightsPerKm = 1.65;
+        } else if (distMidToCore <= 24) {
+          detourFactor = 1.29;
+          baseSpeedKmh = 39;
+          lightsPerKm = 0.92;
+        } else {
+          detourFactor = 1.24;
+          baseSpeedKmh = 56;
+          lightsPerKm = 0.32;
+        }
+
+        const roadKm = straightKm * detourFactor;
+        const baseMinutes = (roadKm / baseSpeedKmh) * 60;
         distancesKm[i][j] = roadKm;
         durationsMinutes[i][j] = baseMinutes * durationMultiplier;
+        trafficLights[i][j] = Math.max(
+          0,
+          Math.round(roadKm * lightsPerKm + (distMidToCore <= 12 ? 2 : 0))
+        );
       }
     }
 
-    return { size, distancesKm, durationsMinutes };
+    return { size, distancesKm, durationsMinutes, trafficLights };
   }
 
   private async fetchOsrmRoute(
@@ -310,14 +397,39 @@ export class OsrmRoutingProvider implements IRoutingProvider {
       return { route, friction, totalDistanceKm, estimatedDurationMinutes };
     });
 
-    // Pick route with lowest effective truck cost (time + stop-and-go friction)
-    const best = evaluated.reduce((prev, curr) => {
-      const prevScore =
-        prev.estimatedDurationMinutes + prev.friction.estimatedTrafficLights * 0.3;
-      const currScore =
-        curr.estimatedDurationMinutes + curr.friction.estimatedTrafficLights * 0.3;
-      return currScore < prevScore ? curr : prev;
-    });
+    // Pick OSRM route alternative matching the active optimization priority
+    const activePriority: OptimizationPriority = options?.priority ?? 'balanced';
+    const scoreCandidate = (cand: (typeof evaluated)[number]): number => {
+      switch (activePriority) {
+        case 'shortest':
+          return cand.totalDistanceKm;
+        case 'fastest':
+          return cand.estimatedDurationMinutes;
+        case 'fewest-lights':
+          return (
+            cand.friction.estimatedTrafficLights * 2.5 +
+            cand.friction.heavyManeuvers * 0.8 +
+            cand.totalDistanceKm * 0.02
+          );
+        case 'cheapest':
+          return (
+            cand.totalDistanceKm / 3.5 +
+            cand.friction.estimatedTrafficLights * 0.055 +
+            cand.friction.heavyManeuvers * 0.03
+          );
+        case 'balanced':
+        default:
+          return (
+            cand.estimatedDurationMinutes +
+            cand.friction.estimatedTrafficLights * 0.35 +
+            cand.totalDistanceKm * 0.25
+          );
+      }
+    };
+
+    const best = evaluated.reduce((prev, curr) =>
+      scoreCandidate(curr) < scoreCandidate(prev) ? curr : prev
+    );
 
     const geometry = best.route.geometry.coordinates.map(
       ([lng, lat]) => new Coordinate(lat, lng)
@@ -589,13 +701,27 @@ export class OsrmRoutingProvider implements IRoutingProvider {
     const geometry = waypoints.map((wp) => wp.coordinate);
     let totalDistanceKm = 0;
 
+    let estimatedTrafficLights = 0;
+    const metroRef = waypoints[0]?.coordinate ?? new Coordinate(-23.5505, -46.6333);
+
     for (let i = 0; i < waypoints.length - 1; i++) {
-      totalDistanceKm += waypoints[i].coordinate.distanceKmTo(
-        waypoints[i + 1].coordinate
-      );
+      const cA = waypoints[i].coordinate;
+      const cB = waypoints[i + 1].coordinate;
+      const legKm = cA.distanceKmTo(cB);
+      totalDistanceKm += legKm;
+      const mid = new Coordinate((cA.lat + cB.lat) / 2, (cA.lng + cB.lng) / 2);
+      const distToCore = mid.distanceKmTo(metroRef);
+      const density =
+        legKm >= 34 || distToCore >= 36
+          ? 0.08
+          : distToCore <= 15 && legKm <= 18
+            ? 1.45
+            : distToCore <= 24
+              ? 0.72
+              : 0.28;
+      estimatedTrafficLights += Math.round(legKm * density);
     }
 
-    const estimatedTrafficLights = Math.round(totalDistanceKm * 1.1);
     const heavyManeuvers = Math.max(0, waypoints.length - 1);
     const baseMinutes = (totalDistanceKm / FALLBACK_AVERAGE_SPEED_KMH) * 60;
     const estimatedDurationMinutes =

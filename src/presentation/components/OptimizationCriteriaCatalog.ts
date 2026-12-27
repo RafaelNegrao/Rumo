@@ -18,9 +18,9 @@ export const THINKING_LEVEL_META: Record<
   ThinkingEffortLevel,
   { label: string; hint: string }
 > = {
-  1: { label: 'Rápido', hint: 'Resposta imediata com 1 ciclo de refinamento' },
-  2: { label: 'Leve', hint: 'Equilíbrio ágil com 2 ciclos de otimização' },
-  3: { label: 'Balanceado', hint: 'Padrão · 3 ciclos + raciocínio médio da IA' },
-  4: { label: 'Profundo', hint: '5 ciclos + análise estendida de rotas' },
-  5: { label: 'Máximo', hint: '8 ciclos + raciocínio máximo da IA (8.192 tokens)' },
+  1: { label: 'Rápido', hint: 'Heurística rápida local (1 passe, sem espera de IA)' },
+  2: { label: 'Leve', hint: '2 passes + IA ágil e trocas diretas' },
+  3: { label: 'Balanceado', hint: 'Padrão · múltiplas sementes + IA (2.048 tokens)' },
+  4: { label: 'Profundo', hint: '4 estratégias + busca LNS + IA profunda (4.096 tokens)' },
+  5: { label: 'Máximo', hint: '7 estratégias + LNS intensivo + IA máxima (8.192 tokens)' },
 };

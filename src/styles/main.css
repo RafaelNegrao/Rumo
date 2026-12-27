@@ -2450,6 +2450,9 @@ body.is-col-resizing {
   z-index: 2000;
   width: 356px;
   max-width: calc(100vw - 24px);
+  max-height: calc(100vh - 88px);
+  display: flex;
+  flex-direction: column;
   background: var(--surface);
   border: 1px solid rgba(15, 23, 42, 0.12);
   border-radius: 14px;
@@ -2491,6 +2494,9 @@ body.is-col-resizing {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
 }
 
 .optimize-popover-field {
@@ -4161,6 +4167,9 @@ body.is-chip-dragging {
   z-index: 2000;
   width: 356px;
   max-width: calc(100vw - 24px);
+  max-height: calc(100vh - 88px);
+  display: flex;
+  flex-direction: column;
   background: var(--surface);
   border: 1px solid rgba(15, 23, 42, 0.12);
   border-radius: 14px;
@@ -4202,6 +4211,9 @@ body.is-chip-dragging {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
 }
 
 .optimize-popover-field {
@@ -9868,4 +9880,308 @@ body.is-dragging-from-map * {
 
 .optimize-popover-footer.is-single-action {
   grid-template-columns: 1fr;
+}
+
+.optimize-cars-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.optimize-min-vehicles-hint {
+  font-size: 0.7rem;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.optimize-min-vehicles-hint strong {
+  color: var(--primary);
+  font-weight: 700;
+}
+
+.optimize-cars-stepper.is-insufficient {
+  border-color: #f59e0b;
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.14);
+}
+
+.optimize-vehicle-warning {
+  margin-top: 6px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: #fffbeb;
+  border: 1px solid #fcd34d;
+  color: #92400e;
+  font-size: 0.71rem;
+  line-height: 1.35;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.optimize-use-min-btn {
+  flex-shrink: 0;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid #f59e0b;
+  background: #ffffff;
+  color: #92400e;
+  font-size: 0.7rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.14s ease;
+}
+
+.optimize-use-min-btn:hover {
+  background: #fef3c7;
+}
+
+/* ============================================================
+   Modern Driver Registration Form
+   ============================================================ */
+
+.driver-form-modern {
+  gap: 14px;
+  padding: 20px;
+}
+
+.driver-form-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.driver-form-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  background: #eaf3ed;
+  color: var(--primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.driver-form-heading {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.driver-form-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.driver-form-title-row h3 {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--text);
+  letter-spacing: -0.015em;
+}
+
+.driver-edit-pill {
+  font-size: 0.68rem;
+  font-weight: 700;
+  color: var(--primary);
+  background: #dff0e5;
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.driver-form-subtitle {
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.driver-form-section {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding: 13px 14px;
+  border-radius: 12px;
+  background: #f8faf9;
+  border: 1px solid rgba(15, 23, 42, 0.07);
+}
+
+.driver-section-label {
+  font-size: 0.67rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+}
+
+.driver-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.driver-field-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.driver-field-head strong {
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.driver-field-opt {
+  font-style: normal;
+  font-size: 0.69rem;
+  font-weight: 500;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.driver-form-modern .driver-field > input:not([type='hidden']),
+.driver-form-modern .driver-weight-unit {
+  height: 39px;
+  min-height: 39px;
+  border-radius: 9px;
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  background: #ffffff;
+  font-size: 0.84rem;
+}
+
+.driver-form-modern .driver-weight-unit > input {
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.driver-form-modern .driver-weight-unit > input:focus {
+  border: none;
+  box-shadow: none;
+}
+
+.driver-form-modern .driver-weight-unit:focus-within {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px rgba(36, 64, 48, 0.12);
+}
+
+.driver-plate-input {
+  font-family: 'SF Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.driver-form-row-2 {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 10px;
+  align-items: end;
+}
+
+.driver-cnh-group {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+}
+
+.driver-cnh-pill {
+  height: 36px;
+  border-radius: 8px;
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  background: #ffffff;
+  color: var(--text-secondary);
+  font-size: 0.77rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.driver-cnh-pill:hover {
+  border-color: rgba(36, 64, 48, 0.35);
+  color: var(--text);
+}
+
+.driver-cnh-pill.is-active {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #ffffff;
+  box-shadow: 0 2px 6px rgba(30, 58, 42, 0.2);
+}
+
+.driver-cap-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 2px;
+}
+
+.driver-cap-preset {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(15, 23, 42, 0.1);
+  background: #ffffff;
+  color: var(--text-secondary);
+  font-size: 0.71rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.driver-cap-preset:hover {
+  border-color: rgba(36, 64, 48, 0.35);
+  color: var(--primary);
+}
+
+.driver-cap-preset.is-active {
+  background: #e2f1e7;
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+.driver-form-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.driver-submit-btn {
+  flex: 1;
+  height: 41px;
+  border-radius: 10px;
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.driver-cancel-btn {
+  height: 41px;
+  padding: 0 14px;
+  border-radius: 10px;
+  font-size: 0.82rem;
 }

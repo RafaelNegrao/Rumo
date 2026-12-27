@@ -11,6 +11,7 @@ export interface SavedDriverRouteItem {
   totalDistanceKm: number;
   estimatedDurationMinutes: number;
   estimatedDieselCost: number;
+  estimatedTrafficLights?: number;
 }
 
 export interface DailyItineraryProps {

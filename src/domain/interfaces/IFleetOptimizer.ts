@@ -1,4 +1,7 @@
-import { OptimizationPriority } from '../../core/events/AppEvents';
+import {
+  OptimizationPriority,
+  ThinkingEffortLevel,
+} from '../../core/events/AppEvents';
 
 export interface FleetDriverInput {
   rowId: string;
@@ -25,8 +28,10 @@ export interface FleetDeliveryItemInput {
 
 export interface FleetOptimizationOptions {
   priority?: OptimizationPriority;
+  thinkingEffort?: ThinkingEffortLevel;
   respectReceivingHours?: boolean;
   keepSameRegion?: boolean;
+  balanceStoresAcrossDrivers?: boolean;
   learnFromHistory?: boolean;
 }
 

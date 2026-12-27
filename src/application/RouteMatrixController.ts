@@ -51,6 +51,7 @@ const OPTIMIZATION_PRIORITY_STATE_KEY = 'optimization-priority';
 const THINKING_EFFORT_STATE_KEY = 'thinking-effort';
 const RESPECT_RECEIVING_HOURS_STATE_KEY = 'respect-receiving-hours';
 const KEEP_SAME_REGION_STATE_KEY = 'keep-same-region';
+const BALANCE_STORES_STATE_KEY = 'balance-stores-across-drivers';
 const LEARN_FROM_HISTORY_STATE_KEY = 'learn-from-history';
 const ROW_METRICS_STATE_KEY = 'row-metrics';
 const ROW_TRIALS_STATE_KEY = 'row-trials';
@@ -69,6 +70,7 @@ export class RouteMatrixController {
   private thinkingEffort: ThinkingEffortLevel = 3;
   private respectReceivingHours = true;
   private keepSameRegion = true;
+  private balanceStoresAcrossDrivers = true;
   private learnFromHistory = true;
   private cleanMatrixSnapshot = '';
   private drivers: ReadonlyArray<Driver> = [];
@@ -143,6 +145,12 @@ export class RouteMatrixController {
     );
     if (savedKeepSameRegion === false || savedKeepSameRegion === 'false') {
       this.keepSameRegion = false;
+    }
+    const savedBalanceStores = this.stateStore.get<boolean | string>(
+      BALANCE_STORES_STATE_KEY
+    );
+    if (savedBalanceStores === false || savedBalanceStores === 'false') {
+      this.balanceStoresAcrossDrivers = false;
     }
     const savedLearnFromHistory = this.stateStore.get<boolean | string>(
       LEARN_FROM_HISTORY_STATE_KEY
@@ -625,6 +633,18 @@ export class RouteMatrixController {
     });
 
     this.eventBus.on(
+      'matrix:balance-stores-changed',
+      ({ balanceStoresAcrossDrivers }) => {
+        this.balanceStoresAcrossDrivers = balanceStoresAcrossDrivers;
+        this.stateStore.set(
+          BALANCE_STORES_STATE_KEY,
+          balanceStoresAcrossDrivers
+        );
+        this.emitMatrixState();
+      }
+    );
+
+    this.eventBus.on(
       'matrix:learn-from-history-changed',
       ({ learnFromHistory }) => {
         this.learnFromHistory = learnFromHistory;
@@ -1076,12 +1096,22 @@ export class RouteMatrixController {
 
       const driver = this.getDriverForRow(assignment);
       const startMin = this.getPlannedDepartureMinutes(driver);
+      const chosenTrial =
+        route.trials?.find((t) => t.isChosen) ?? route.trials?.[0];
+      const restoredTrafficLights =
+        typeof route.estimatedTrafficLights === 'number' &&
+        Number.isFinite(route.estimatedTrafficLights)
+          ? route.estimatedTrafficLights
+          : typeof chosenTrial?.estimatedTrafficLights === 'number' &&
+              Number.isFinite(chosenTrial.estimatedTrafficLights)
+            ? chosenTrial.estimatedTrafficLights
+            : Math.round(route.totalDistanceKm * 0.45);
       if (route.totalDistanceKm > 0) {
         this.rowMetrics.set(assignment.id, {
           totalDistanceKm: route.totalDistanceKm,
           estimatedDurationMinutes: route.estimatedDurationMinutes,
           estimatedDieselCost: route.estimatedDieselCost,
-          estimatedTrafficLights: Math.round(route.totalDistanceKm * 1.1),
+          estimatedTrafficLights: restoredTrafficLights,
           stopCount: route.storeIds.length,
           departureTime: this.formatMinutesAsClock(startMin),
           estimatedFinishTime: this.formatMinutesAsClock(
@@ -1448,15 +1478,6 @@ export class RouteMatrixController {
       }
     }
 
-    for (const row of this.rows) {
-      if (!row.driverId) continue;
-      const driver = this.getDriverForRow(row);
-      if (!driver) continue;
-      for (const storeId of row.getFilledStoreIds()) {
-        bump(storeId, driver.id, driver.name);
-      }
-    }
-
     const result = new Map<string, { driverId: string; driverName: string }>();
     countsByStore.forEach((driverCounts, storeId) => {
       let bestId = '';
@@ -1497,7 +1518,9 @@ export class RouteMatrixController {
       return;
     }
 
-    const habitualMap = this.computeHabitualDriversByStore();
+    const habitualMap = this.learnFromHistory
+      ? this.computeHabitualDriversByStore()
+      : new Map<string, { driverId: string; driverName: string }>();
     const defaultCapKg = this.settings.defaultVehicleCapacityKg;
 
     const workingRows: DriverRouteAssignment[] = this.rows
@@ -1764,15 +1787,23 @@ export class RouteMatrixController {
       priority: this.optimizationPriority,
       dieselPricePerLiter: this.settings.dieselPricePerLiter,
       truckKmPerLiter: this.settings.truckKmPerLiter,
+      thinkingEffort: this.thinkingEffort,
       refinementPasses: passesByEffort[this.thinkingEffort] ?? 3,
       keepSameRegion: this.keepSameRegion,
+      balanceStoresAcrossDrivers: this.balanceStoresAcrossDrivers,
       respectReceivingHours: this.respectReceivingHours,
       learnFromHistory: this.learnFromHistory,
       historicalCoOccurrence,
+      departureMinutes: this.settings.getDepartureMinutes(),
+      unloadingMinutesPerStore: this.settings.unloadingMinutesPerStore,
     };
 
     const clarkeWrightAssignments =
       this.fleetClusterer.buildOptimalAssignments(clusteringInput);
+
+    if (this.thinkingEffort === 1) {
+      return clarkeWrightAssignments;
+    }
 
     try {
       const aiResult = await this.fleetOptimizer.optimizeFleet(
@@ -1780,8 +1811,10 @@ export class RouteMatrixController {
         enrichedFleetItems,
         {
           priority: this.optimizationPriority,
+          thinkingEffort: this.thinkingEffort,
           respectReceivingHours: this.respectReceivingHours,
           keepSameRegion: this.keepSameRegion,
+          balanceStoresAcrossDrivers: this.balanceStoresAcrossDrivers,
           learnFromHistory: this.learnFromHistory,
         }
       );
@@ -1795,12 +1828,21 @@ export class RouteMatrixController {
         clarkeWrightAssignments,
         clusteringInput
       );
-      const aiCost = this.fleetClusterer.evaluateTotalFleetCost(
+      const rawAiCost = this.fleetClusterer.evaluateTotalFleetCost(
+        aiResult.assignments,
+        clusteringInput
+      );
+      const refinedAiCost = this.fleetClusterer.evaluateTotalFleetCost(
         refinedAiAssignments,
         clusteringInput
       );
 
-      return aiCost < cwCost ? refinedAiAssignments : clarkeWrightAssignments;
+      if (rawAiCost <= refinedAiCost && rawAiCost <= cwCost) {
+        return aiResult.assignments;
+      }
+      return refinedAiCost <= cwCost
+        ? refinedAiAssignments
+        : clarkeWrightAssignments;
     } catch {
       return clarkeWrightAssignments;
     }
@@ -1864,6 +1906,7 @@ export class RouteMatrixController {
         totalDistanceKm: metrics?.totalDistanceKm ?? 0,
         estimatedDurationMinutes: metrics?.estimatedDurationMinutes ?? 0,
         estimatedDieselCost: metrics?.estimatedDieselCost ?? 0,
+        estimatedTrafficLights: metrics?.estimatedTrafficLights,
       });
     }
 
@@ -1905,6 +1948,7 @@ export class RouteMatrixController {
       {
         departureMinutes: this.getPlannedDepartureMinutes(driver),
         unloadingMinutesPerStore: this.settings.unloadingMinutesPerStore,
+        priority: this.optimizationPriority,
       }
     );
 
@@ -2138,9 +2182,19 @@ export class RouteMatrixController {
           const legMin = pairwiseMatrix.durationsMinutes[a]?.[b] ?? 0;
           totalDistanceKm += legKm;
           estimatedDurationMinutes += legMin;
-          const freeFlowMin = (legKm / 65) * 60;
-          const urbanDelay = Math.max(0, legMin - freeFlowMin);
-          estimatedTrafficLights += Math.round(urbanDelay * 1.35 + legKm * 0.45);
+          const matrixLights = pairwiseMatrix.trafficLights?.[a]?.[b];
+          if (typeof matrixLights === 'number' && Number.isFinite(matrixLights)) {
+            estimatedTrafficLights += Math.round(matrixLights);
+          } else {
+            const avgSpd = legMin > 0.05 ? legKm / (legMin / 60) : 38;
+            estimatedTrafficLights += Math.round(
+              avgSpd >= 62
+                ? Math.min(3, legKm * 0.04)
+                : avgSpd >= 45
+                  ? legKm * 0.28
+                  : legKm * 0.95 + Math.max(0, legMin - (legKm / 50) * 60) * 1.25
+            );
+          }
         }
       } else {
         const routing = await this.routingProvider.calculateRoute(
@@ -2149,6 +2203,7 @@ export class RouteMatrixController {
           {
             departureMinutes: startMin,
             unloadingMinutesPerStore: this.settings.unloadingMinutesPerStore,
+            priority: this.optimizationPriority,
           }
         );
         totalDistanceKm = routing.totalDistanceKm;
@@ -2222,6 +2277,8 @@ export class RouteMatrixController {
       dieselPricePerLiter: this.settings.dieselPricePerLiter,
       truckKmPerLiter: this.settings.truckKmPerLiter,
       priority: this.optimizationPriority,
+      thinkingEffort: this.thinkingEffort,
+      respectReceivingHours: this.respectReceivingHours,
     };
 
     const pairwiseCandidates = this.pairwiseSolver.solveCandidates(solverInput);
@@ -2253,7 +2310,9 @@ export class RouteMatrixController {
           `${entry.store.id}::${idx}`,
           entry.store.name,
           entry.waypoint.coordinate,
-          entry.store.getReceivingStartMinutes(),
+          this.respectReceivingHours
+            ? entry.store.getReceivingStartMinutes()
+            : null,
           'stop',
           undefined,
           entry.store.address
@@ -2267,6 +2326,8 @@ export class RouteMatrixController {
       const aiResult = await this.optimizer.optimize(aiInput, {
         truckWeightTons: driver?.truckProfile.weightTons,
         hasFixedOrigin: Boolean(originWaypoint),
+        priority: this.optimizationPriority,
+        respectReceivingHours: this.respectReceivingHours,
       });
 
       const orderedAiWaypoints = originWaypoint
@@ -2359,6 +2420,7 @@ export class RouteMatrixController {
           departureMinutes: this.getPlannedDepartureMinutes(driver),
           unloadingMinutesPerStore: this.settings.unloadingMinutesPerStore,
           fetchExactTrafficLights: true,
+          priority: this.optimizationPriority,
         }
       );
 
@@ -2767,6 +2829,7 @@ export class RouteMatrixController {
       thinkingEffort: this.thinkingEffort,
       respectReceivingHours: this.respectReceivingHours,
       keepSameRegion: this.keepSameRegion,
+      balanceStoresAcrossDrivers: this.balanceStoresAcrossDrivers,
       learnFromHistory: this.learnFromHistory,
       isDirty: this.hasUnsavedMatrixChanges(),
     });

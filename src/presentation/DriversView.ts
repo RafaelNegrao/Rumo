@@ -7,11 +7,15 @@ import {
 } from '../domain/models/TruckProfile';
 import { PanelResizer } from './components/PanelResizer';
 
+const CNH_CATEGORIES: ReadonlyArray<string> = ['B', 'C', 'D', 'E'];
+const CAPACITY_PRESETS_KG: ReadonlyArray<number> = [2000, 3500, 6000, 12000, 23000];
+
 export class DriversView {
   private readonly container: HTMLElement;
   private drivers: ReadonlyArray<Driver> = [];
   private editingDriverId: string | null = null;
   private searchQuery = '';
+  private selectedCnh = 'E';
   private defaultVehicleCapacityKg = DEFAULT_VEHICLE_CAPACITY_KG;
   private defaultDepartureTime = '06:00';
 
@@ -40,8 +44,8 @@ export class DriversView {
       handle,
       target: form,
       direction: 'right',
-      minWidth: 280,
-      maxWidth: () => Math.max(380, this.container.clientWidth * 0.65),
+      minWidth: 310,
+      maxWidth: () => Math.max(420, this.container.clientWidth * 0.6),
       storageKey: 'rumo:driver-form-width',
     });
     resizer.applySavedWidth();
@@ -68,16 +72,40 @@ export class DriversView {
       this.defaultDepartureTime = settings.defaultDepartureTime;
       const hint = document.getElementById('driver-departure-default-hint');
       if (hint) {
-        hint.textContent = `Horário de partida (padrão: ${this.defaultDepartureTime})`;
+        hint.textContent = `padrão ${this.defaultDepartureTime}`;
       }
       if (!this.editingDriverId) {
         this.setInput('driver-weight', String(this.defaultVehicleCapacityKg));
+        this.syncCapacityPresetButtons();
       }
       this.renderListOnly();
     });
   }
 
   private renderShell(): void {
+    const cnhButtonsHtml = CNH_CATEGORIES.map(
+      (cat) => `
+        <button
+          type="button"
+          class="driver-cnh-pill ${cat === this.selectedCnh ? 'is-active' : ''}"
+          data-cnh-value="${cat}"
+          aria-pressed="${cat === this.selectedCnh}"
+        >
+          Cat. ${cat}
+        </button>`
+    ).join('');
+
+    const presetButtonsHtml = CAPACITY_PRESETS_KG.map(
+      (kg) => `
+        <button
+          type="button"
+          class="driver-cap-preset ${kg === this.defaultVehicleCapacityKg ? 'is-active' : ''}"
+          data-cap-preset="${kg}"
+        >
+          ${kg >= 1000 ? `${(kg / 1000).toLocaleString('pt-BR')}t` : `${kg} kg`}
+        </button>`
+    ).join('');
+
     this.container.innerHTML = `
       <div class="workspace-header">
         <h2>Motoristas</h2>
@@ -85,65 +113,124 @@ export class DriversView {
       </div>
 
       <div class="crud-split">
-        <form id="driver-form" class="crud-card crud-form-pane entity-form">
-          <h3 id="driver-form-title">Novo Motorista</h3>
-          <label class="metric-input">
-            <span>Nome completo</span>
-            <input
-              id="driver-name"
-              type="text"
-              placeholder="Ex: João Silva"
-              required
-            />
-          </label>
-          <div class="form-row-2">
-            <label class="metric-input">
-              <span>Placa (opcional)</span>
+        <form id="driver-form" class="crud-card crud-form-pane entity-form driver-form-modern">
+          <div class="driver-form-header">
+            <div class="driver-form-icon" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
+                <circle cx="12" cy="7" r="4"></circle>
+              </svg>
+            </div>
+            <div class="driver-form-heading">
+              <div class="driver-form-title-row">
+                <h3 id="driver-form-title">Novo Motorista</h3>
+                <span id="driver-edit-pill" class="driver-edit-pill is-hidden">Editando</span>
+              </div>
+              <p id="driver-form-subtitle" class="driver-form-subtitle">
+                Condutor, capacidade do caminhão e horário de saída
+              </p>
+            </div>
+          </div>
+
+          <div class="driver-form-section">
+            <span class="driver-section-label">Dados do condutor</span>
+
+            <label class="driver-field" for="driver-name">
+              <span class="driver-field-head">
+                <strong>Nome completo</strong>
+              </span>
               <input
-                id="driver-plate"
+                id="driver-name"
                 type="text"
-                placeholder="Ex: ABC-1D23"
+                placeholder="Ex: João Silva"
+                autocomplete="off"
+                required
               />
             </label>
-            <label class="metric-input">
-              <span>Categoria CNH</span>
-              <select id="driver-cnh">
-                <option value="C">CNH Cat. C</option>
-                <option value="D">CNH Cat. D</option>
-                <option value="E" selected>CNH Cat. E</option>
-              </select>
-            </label>
-          </div>
-          <label class="metric-input">
-            <span>Telefone / WhatsApp (opcional)</span>
-            <input
-              id="driver-phone"
-              type="tel"
-              placeholder="(11) 99999-9999"
-            />
-          </label>
 
-          <div class="form-row-2">
-            <label class="metric-input">
-              <span>Peso suportado pelo veículo</span>
-              <div class="input-unit">
-                <input id="driver-weight" type="number" step="1" min="1" value="${this.defaultVehicleCapacityKg}" />
+            <label class="driver-field" for="driver-phone">
+              <span class="driver-field-head">
+                <strong>Telefone / WhatsApp</strong>
+                <em class="driver-field-opt">opcional</em>
+              </span>
+              <input
+                id="driver-phone"
+                type="tel"
+                placeholder="(11) 99999-9999"
+                maxlength="16"
+              />
+            </label>
+
+            <div class="driver-field">
+              <span class="driver-field-head">
+                <strong>Categoria CNH</strong>
+              </span>
+              <input id="driver-cnh" type="hidden" value="${this.selectedCnh}" />
+              <div class="driver-cnh-group" role="group" aria-label="Categoria CNH">
+                ${cnhButtonsHtml}
+              </div>
+            </div>
+          </div>
+
+          <div class="driver-form-section">
+            <span class="driver-section-label">Veículo e operação</span>
+
+            <div class="driver-form-row-2">
+              <label class="driver-field" for="driver-plate">
+                <span class="driver-field-head">
+                  <strong>Placa</strong>
+                  <em class="driver-field-opt">opcional</em>
+                </span>
+                <input
+                  id="driver-plate"
+                  class="driver-plate-input"
+                  type="text"
+                  placeholder="ABC-1D23"
+                  maxlength="8"
+                />
+              </label>
+
+              <label class="driver-field" for="driver-departure-time">
+                <span class="driver-field-head">
+                  <strong>Saída</strong>
+                  <em id="driver-departure-default-hint" class="driver-field-opt">padrão ${this.defaultDepartureTime}</em>
+                </span>
+                <input
+                  id="driver-departure-time"
+                  type="time"
+                  title="Deixe em branco para usar o horário padrão definido em Configurações"
+                />
+              </label>
+            </div>
+
+            <div class="driver-field">
+              <label class="driver-field-head" for="driver-weight">
+                <strong>Capacidade de carga</strong>
+                <em id="driver-weight-tons-hint" class="driver-field-opt">${this.formatTonsHint(this.defaultVehicleCapacityKg)}</em>
+              </label>
+              <div class="input-unit driver-weight-unit">
+                <input
+                  id="driver-weight"
+                  type="number"
+                  step="1"
+                  min="1"
+                  value="${this.defaultVehicleCapacityKg}"
+                />
                 <em>kg</em>
               </div>
-            </label>
-            <label class="metric-input">
-              <span id="driver-departure-default-hint">Horário de partida (padrão: ${this.defaultDepartureTime})</span>
-              <input
-                id="driver-departure-time"
-                type="time"
-                title="Deixe em branco para usar o horário padrão definido em Configurações"
-              />
-            </label>
+              <div class="driver-cap-presets" role="group" aria-label="Capacidades rápidas">
+                ${presetButtonsHtml}
+              </div>
+            </div>
           </div>
 
-          <div class="form-actions-row">
-            <button type="submit" id="driver-submit-btn" class="btn-optimize">Cadastrar Motorista</button>
-            <button type="button" id="driver-cancel-btn" class="btn-outline is-hidden">Cancelar</button>
+          <div class="driver-form-footer">
+            <button type="button" id="driver-cancel-btn" class="btn-outline driver-cancel-btn is-hidden">
+              Cancelar
+            </button>
+            <button type="submit" id="driver-submit-btn" class="btn-optimize driver-submit-btn">
+              Cadastrar Motorista
+            </button>
           </div>
         </form>
 
@@ -191,6 +278,7 @@ export class DriversView {
 
     const slot = document.getElementById('drivers-list-slot');
     if (!slot) return;
+    const savedScrollTop = slot.scrollTop;
 
     if (this.drivers.length === 0) {
       slot.innerHTML = `
@@ -220,7 +308,7 @@ export class DriversView {
         const meta = [
           driver.plate,
           `CNH ${driver.licenseCategory}`,
-          `Capacidade ${driver.truckProfile.getCapacityKg()} kg`,
+          `Capacidade ${driver.truckProfile.getCapacityKg().toLocaleString('pt-BR')} kg`,
           departureLabel,
         ]
           .filter(Boolean)
@@ -268,6 +356,7 @@ export class DriversView {
       .join('');
 
     slot.innerHTML = `<ul class="entity-list">${items}</ul>`;
+    slot.scrollTop = savedScrollTop;
 
     slot
       .querySelectorAll<HTMLButtonElement>('[data-edit-driver-id]')
@@ -301,19 +390,24 @@ export class DriversView {
     this.editingDriverId = driver.id;
 
     const title = document.getElementById('driver-form-title');
+    const subtitle = document.getElementById('driver-form-subtitle');
+    const editPill = document.getElementById('driver-edit-pill');
     const submitBtn = document.getElementById('driver-submit-btn');
     const cancelBtn = document.getElementById('driver-cancel-btn');
 
     if (title) title.textContent = 'Editar Motorista';
+    if (subtitle) subtitle.textContent = `Atualizando cadastro de ${driver.name}`;
+    editPill?.classList.remove('is-hidden');
     if (submitBtn) submitBtn.textContent = 'Salvar Alterações';
     cancelBtn?.classList.remove('is-hidden');
 
     this.setInput('driver-name', driver.name);
     this.setInput('driver-plate', driver.plate);
-    this.setInput('driver-cnh', driver.licenseCategory);
+    this.setCnhCategory(driver.licenseCategory || 'E');
     this.setInput('driver-phone', driver.phone);
     this.setInput('driver-weight', String(driver.truckProfile.getCapacityKg()));
     this.setInput('driver-departure-time', driver.departureTime ?? '');
+    this.syncCapacityPresetButtons();
 
     this.renderListOnly();
     document.getElementById('driver-name')?.focus();
@@ -323,15 +417,23 @@ export class DriversView {
     this.editingDriverId = null;
 
     const title = document.getElementById('driver-form-title');
+    const subtitle = document.getElementById('driver-form-subtitle');
+    const editPill = document.getElementById('driver-edit-pill');
     const submitBtn = document.getElementById('driver-submit-btn');
     const cancelBtn = document.getElementById('driver-cancel-btn');
     const form = document.getElementById('driver-form') as HTMLFormElement | null;
 
     if (title) title.textContent = 'Novo Motorista';
+    if (subtitle) {
+      subtitle.textContent = 'Condutor, capacidade do caminhão e horário de saída';
+    }
+    editPill?.classList.add('is-hidden');
     if (submitBtn) submitBtn.textContent = 'Cadastrar Motorista';
     cancelBtn?.classList.add('is-hidden');
     form?.reset();
+    this.setCnhCategory('E');
     this.setInput('driver-weight', String(this.defaultVehicleCapacityKg));
+    this.syncCapacityPresetButtons();
 
     this.renderListOnly();
   }
@@ -342,19 +444,67 @@ export class DriversView {
     const searchInput = document.getElementById(
       'drivers-search-input'
     ) as HTMLInputElement | null;
+    const plateInput = document.getElementById(
+      'driver-plate'
+    ) as HTMLInputElement | null;
+    const phoneInput = document.getElementById(
+      'driver-phone'
+    ) as HTMLInputElement | null;
+    const weightInput = document.getElementById(
+      'driver-weight'
+    ) as HTMLInputElement | null;
 
     searchInput?.addEventListener('input', () => {
       this.searchQuery = searchInput.value;
       this.renderListOnly();
     });
 
+    plateInput?.addEventListener('input', () => {
+      const cleaned = plateInput.value
+        .toUpperCase()
+        .replace(/[^A-Z0-9]/g, '')
+        .slice(0, 7);
+      plateInput.value =
+        cleaned.length > 3
+          ? `${cleaned.slice(0, 3)}-${cleaned.slice(3)}`
+          : cleaned;
+    });
+
+    phoneInput?.addEventListener('input', () => {
+      phoneInput.value = this.formatBrazilianPhone(phoneInput.value);
+    });
+
+    weightInput?.addEventListener('input', () => {
+      this.syncCapacityPresetButtons();
+    });
+
+    form
+      ?.querySelectorAll<HTMLButtonElement>('[data-cnh-value]')
+      .forEach((button) => {
+        button.addEventListener('click', () => {
+          const cat = button.dataset.cnhValue;
+          if (cat) this.setCnhCategory(cat);
+        });
+      });
+
+    form
+      ?.querySelectorAll<HTMLButtonElement>('[data-cap-preset]')
+      .forEach((button) => {
+        button.addEventListener('click', () => {
+          const kg = Number(button.dataset.capPreset);
+          if (!Number.isFinite(kg) || kg <= 0) return;
+          this.setInput('driver-weight', String(kg));
+          this.syncCapacityPresetButtons();
+        });
+      });
+
     cancelBtn?.addEventListener('click', () => this.exitEditMode());
 
     form?.addEventListener('submit', (event) => {
       event.preventDefault();
       const name = this.readInput('driver-name');
-      const plate = this.readInput('driver-plate');
-      const licenseCategory = this.readInput('driver-cnh') || 'E';
+      const plate = this.readInput('driver-plate').toUpperCase();
+      const licenseCategory = this.readInput('driver-cnh') || this.selectedCnh || 'E';
       const phone = this.readInput('driver-phone');
       if (!name) return;
 
@@ -392,6 +542,55 @@ export class DriversView {
 
       this.exitEditMode();
     });
+  }
+
+  private setCnhCategory(category: string): void {
+    const normalized = CNH_CATEGORIES.includes(category.toUpperCase())
+      ? category.toUpperCase()
+      : 'E';
+    this.selectedCnh = normalized;
+    this.setInput('driver-cnh', normalized);
+    this.container
+      .querySelectorAll<HTMLButtonElement>('[data-cnh-value]')
+      .forEach((button) => {
+        const isActive = button.dataset.cnhValue === normalized;
+        button.classList.toggle('is-active', isActive);
+        button.setAttribute('aria-pressed', String(isActive));
+      });
+  }
+
+  private syncCapacityPresetButtons(): void {
+    const currentKg = this.readNumber('driver-weight', 0);
+    const hint = document.getElementById('driver-weight-tons-hint');
+    if (hint) {
+      hint.textContent = currentKg > 0 ? this.formatTonsHint(currentKg) : '';
+    }
+    this.container
+      .querySelectorAll<HTMLButtonElement>('[data-cap-preset]')
+      .forEach((button) => {
+        const presetKg = Number(button.dataset.capPreset);
+        button.classList.toggle('is-active', presetKg === currentKg);
+      });
+  }
+
+  private formatTonsHint(kg: number): string {
+    const tons = kg / 1000;
+    const formatted = tons.toLocaleString('pt-BR', {
+      minimumFractionDigits: tons % 1 === 0 ? 0 : 1,
+      maximumFractionDigits: 1,
+    });
+    return `${formatted} t`;
+  }
+
+  private formatBrazilianPhone(raw: string): string {
+    const digits = raw.replace(/\D/g, '').slice(0, 11);
+    if (digits.length === 0) return '';
+    if (digits.length <= 2) return `(${digits}`;
+    if (digits.length <= 6) return `(${digits.slice(0, 2)}) ${digits.slice(2)}`;
+    if (digits.length <= 10) {
+      return `(${digits.slice(0, 2)}) ${digits.slice(2, 6)}-${digits.slice(6)}`;
+    }
+    return `(${digits.slice(0, 2)}) ${digits.slice(2, 7)}-${digits.slice(7)}`;
   }
 
   private setInput(id: string, value: string): void {

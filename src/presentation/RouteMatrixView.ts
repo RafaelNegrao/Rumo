@@ -375,6 +375,19 @@ export class RouteMatrixView {
 
     const prevScroll = this.container.querySelector<HTMLElement>('.routes-board-scroll');
     const savedScrollTop = prevScroll?.scrollTop ?? 0;
+    const savedScrollLeft = prevScroll?.scrollLeft ?? 0;
+    const savedTrackScrolls = new Map<string, { top: number; left: number }>();
+    this.container
+      .querySelectorAll<HTMLElement>('.chips-track[data-drop-row]')
+      .forEach((track) => {
+        const rowId = track.dataset.dropRow;
+        if (rowId && (track.scrollTop > 0 || track.scrollLeft > 0)) {
+          savedTrackScrolls.set(rowId, {
+            top: track.scrollTop,
+            left: track.scrollLeft,
+          });
+        }
+      });
 
     const hasSelectedDate = Boolean(this.selectedDate);
     const weightRange = this.computeWeightRange();
@@ -602,6 +615,20 @@ export class RouteMatrixView {
       this.boardScrollResizeObserver = new ResizeObserver(syncClientWidth);
       this.boardScrollResizeObserver.observe(nextScroll);
       nextScroll.scrollTop = savedScrollTop;
+      nextScroll.scrollLeft = savedScrollLeft;
+    }
+
+    if (savedTrackScrolls.size > 0) {
+      this.container
+        .querySelectorAll<HTMLElement>('.chips-track[data-drop-row]')
+        .forEach((track) => {
+          const rowId = track.dataset.dropRow;
+          const saved = rowId ? savedTrackScrolls.get(rowId) : undefined;
+          if (saved) {
+            track.scrollTop = saved.top;
+            track.scrollLeft = saved.left;
+          }
+        });
     }
 
     if (animateChips) {
@@ -752,7 +779,7 @@ export class RouteMatrixView {
           </div>
           <span class="footer-kpi-dot" aria-hidden="true"></span>
           <div class="footer-kpi">
-            <strong class="footer-kpi-value">~${totalTrafficLights}</strong>
+            <strong class="footer-kpi-value">~${totalTrafficLights.toLocaleString('pt-BR')}</strong>
             <span class="footer-kpi-label">faróis</span>
           </div>
         </div>

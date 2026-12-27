@@ -1,4 +1,7 @@
-import { OptimizationPriority } from '../../core/events/AppEvents';
+import {
+  OptimizationPriority,
+  ThinkingEffortLevel,
+} from '../../core/events/AppEvents';
 import { PairwiseMatrix } from '../../domain/interfaces/IRoutingProvider';
 
 export interface PairwiseSolverInput {
@@ -12,6 +15,8 @@ export interface PairwiseSolverInput {
   readonly dieselPricePerLiter: number;
   readonly truckKmPerLiter: number;
   readonly priority: OptimizationPriority;
+  readonly thinkingEffort?: ThinkingEffortLevel;
+  readonly respectReceivingHours?: boolean;
 }
 
 export interface PairwiseCandidateSolution {
@@ -19,8 +24,13 @@ export interface PairwiseCandidateSolution {
   readonly orderedStopIndices: number[];
 }
 
-const EXACT_HELD_KARP_LIMIT = 12;
-const EXPRESSWAY_REFERENCE_KMH = 65;
+const HELD_KARP_LIMIT_BY_EFFORT: Record<ThinkingEffortLevel, number> = {
+  1: 0,
+  2: 7,
+  3: 10,
+  4: 12,
+  5: 13,
+};
 
 export class PairwiseMatrixRouteSolver {
   public solveCandidates(
@@ -100,7 +110,10 @@ export class PairwiseMatrixRouteSolver {
       return Array.from({ length: input.stopCount }, (_, idx) => idx);
     }
 
-    if (input.stopCount <= EXACT_HELD_KARP_LIMIT) {
+    const effort: ThinkingEffortLevel = input.thinkingEffort ?? 3;
+    const exactLimit = HELD_KARP_LIMIT_BY_EFFORT[effort] ?? 10;
+
+    if (exactLimit > 0 && input.stopCount <= exactLimit) {
       const exactOrder = this.solveExactHeldKarp(input, priority);
       return this.refineWithLocalSearch(exactOrder, input, priority);
     }
@@ -244,11 +257,17 @@ export class PairwiseMatrixRouteSolver {
     priority: OptimizationPriority
   ): number[] {
     const n = input.stopCount;
+    const effort: ThinkingEffortLevel = input.thinkingEffort ?? 3;
+    const maxSeeds =
+      effort === 1
+        ? 1
+        : effort === 2
+          ? Math.min(n, 3)
+          : n;
     let bestOrder: number[] = [];
     let bestScore = Number.POSITIVE_INFINITY;
 
-    // Test every stop as initial seed (comparing each stop mutually against all others)
-    for (let seed = 0; seed < n; seed += 1) {
+    for (let seed = 0; seed < maxSeeds; seed += 1) {
       const route = [seed];
       const remaining = new Set<number>();
       for (let i = 0; i < n; i += 1) {
@@ -338,15 +357,21 @@ export class PairwiseMatrixRouteSolver {
     const n = best.length;
     if (n < 2) return best;
 
+    const effort: ThinkingEffortLevel = input.thinkingEffort ?? 3;
+    const maxGuard =
+      effort === 1 ? 6 : effort === 2 ? 14 : effort === 3 ? 30 : effort === 4 ? 45 : 65;
+    const chainLengths =
+      effort <= 1 ? [] : effort === 2 ? [1] : effort === 3 ? [1, 2] : [1, 2, 3];
+
     let improved = true;
     let guard = 0;
 
-    while (improved && guard < 40) {
+    while (improved && guard < maxGuard) {
       improved = false;
       guard += 1;
 
-      // 1. Or-opt: relocate chains of size 1, 2, or 3 to every other slot (ideal for asymmetric streets)
-      for (const chainLen of [1, 2, 3]) {
+      // 1. Or-opt: relocate chains to every other slot (ideal for asymmetric streets & time windows)
+      for (const chainLen of chainLengths) {
         if (chainLen >= n) continue;
 
         for (let start = 0; start <= n - chainLen; start += 1) {
@@ -483,12 +508,12 @@ export class PairwiseMatrixRouteSolver {
 
     const km = input.matrix.distancesKm[fromIdx]?.[toIdx] ?? 0;
     const minutes = input.matrix.durationsMinutes[fromIdx]?.[toIdx] ?? 0;
-    const freeFlowMinutes = (km / EXPRESSWAY_REFERENCE_KMH) * 60;
-    const urbanDelayMinutes = Math.max(0, minutes - freeFlowMinutes);
-    const estimatedLights = urbanDelayMinutes * 1.35 + km * 0.45;
+    const estimatedLights = this.estimateLegLights(fromIdx, toIdx, km, minutes, input);
     const kmPerLiter = input.truckKmPerLiter > 0 ? input.truckKmPerLiter : 3.5;
+    const urbanSlowMinutes = Math.max(0, minutes - (km / 58) * 60);
     const dieselCost =
-      (km / kmPerLiter + estimatedLights * 0.032) * input.dieselPricePerLiter;
+      (km / kmPerLiter + estimatedLights * 0.055 + urbanSlowMinutes * 0.025) *
+      input.dieselPricePerLiter;
 
     switch (priority) {
       case 'shortest':
@@ -498,11 +523,34 @@ export class PairwiseMatrixRouteSolver {
       case 'cheapest':
         return dieselCost;
       case 'fewest-lights':
-        return estimatedLights + km * 0.05;
+        return estimatedLights * 2.5 + km * 0.015;
       case 'balanced':
       default:
-        return dieselCost + minutes * 0.12;
+        return dieselCost + minutes * 0.32 + estimatedLights * 0.22;
     }
+  }
+
+  private estimateLegLights(
+    fromIdx: number,
+    toIdx: number,
+    km: number,
+    minutes: number,
+    input: PairwiseSolverInput
+  ): number {
+    const matrixVal = input.matrix.trafficLights?.[fromIdx]?.[toIdx];
+    if (typeof matrixVal === 'number' && Number.isFinite(matrixVal)) {
+      return matrixVal;
+    }
+    if (km <= 0.05) return 0;
+    const avgSpeedKmh = minutes > 0.05 ? km / (minutes / 60) : 38;
+    if (avgSpeedKmh >= 62) {
+      return Math.min(3, km * 0.04);
+    }
+    if (avgSpeedKmh >= 45) {
+      return km * 0.28;
+    }
+    const urbanDelay = Math.max(0, minutes - (km / 50) * 60);
+    return km * 0.95 + urbanDelay * 1.25;
   }
 
   private computeWaitPenalty(
@@ -512,17 +560,17 @@ export class PairwiseMatrixRouteSolver {
     if (waitMinutes <= 0) return 0;
     switch (priority) {
       case 'fastest':
-        return waitMinutes;
+        return waitMinutes * 1.35;
       case 'balanced':
-        return waitMinutes * 0.85;
+        return waitMinutes * 1.15;
       case 'cheapest':
-        return waitMinutes * 0.25;
+        return waitMinutes * 0.85;
       case 'shortest':
-        return waitMinutes * 0.12;
+        return waitMinutes * 0.75;
       case 'fewest-lights':
-        return waitMinutes * 0.35;
+        return waitMinutes * 0.95;
       default:
-        return waitMinutes * 0.6;
+        return waitMinutes;
     }
   }
 
@@ -533,16 +581,16 @@ export class PairwiseMatrixRouteSolver {
     if (inversionMinutes <= 0) return 0;
     switch (priority) {
       case 'shortest':
-        return inversionMinutes * 0.18;
+        return inversionMinutes * 0.95;
       case 'cheapest':
-        return inversionMinutes * 0.22;
+        return inversionMinutes * 1.05;
       case 'fewest-lights':
-        return inversionMinutes * 0.25;
+        return inversionMinutes * 1.15;
       case 'fastest':
-        return inversionMinutes * 0.3;
+        return inversionMinutes * 1.25;
       case 'balanced':
       default:
-        return inversionMinutes * 0.28;
+        return inversionMinutes * 1.15;
     }
   }
 }
